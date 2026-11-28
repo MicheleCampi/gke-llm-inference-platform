@@ -1,0 +1,137 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Every pinned version gets an update PR, as in the EKS twin; nothing reaches the cluster until a maintainer merges and tags a release (scripts/promote-tag.sh). When an update also needs a SHA-256, a pinned commit or a re-rendered file, ci/validate.sh fails until that is done: the red check is the work order.",
+  "extends": [
+    "config:best-practices",
+    ":timezone(Europe/Rome)",
+    "schedule:weekly"
+  ],
+  "ignorePresets": [
+    ":ignoreModulesAndTests"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "minimumReleaseAge": "3 days",
+  "prConcurrentLimit": 6,
+  "ignorePaths": [
+    "docs/**",
+    "teams/demo/qwen-7b-fleet.yaml"
+  ],
+  "argocd": {
+    "managerFilePatterns": [
+      "/^argocd/apps/.+\\.ya?ml$/",
+      "/^argocd/root-app\\.ya?ml$/"
+    ]
+  },
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^teams/.+\\.ya?ml$/",
+      "/^tenants/.+\\.ya?ml$/",
+      "/^ci/fixtures/.+\\.ya?ml$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Operator tag and the commit it must resolve to, pinned again in ci/versions.env (same PR as argocd/apps/operator.yaml)",
+      "managerFilePatterns": [
+        "/^ci/versions\\.env$/"
+      ],
+      "matchStrings": [
+        "OPERATOR_TAG=(?<currentValue>\\S+)\\s+OPERATOR_COMMIT=(?<currentDigest>[a-f0-9]{40})"
+      ],
+      "datasourceTemplate": "git-tags",
+      "depNameTemplate": "https://github.com/MicheleCampi/vllm-coldstart-operator.git"
+    },
+    {
+      "customType": "regex",
+      "description": "Helm chart argo-cd: pinned again in ci/versions.env next to its SHA-256 (same PR as its Argo CD Application)",
+      "managerFilePatterns": [
+        "/^ci/versions\\.env$/"
+      ],
+      "matchStrings": [
+        "ARGOCD_CHART_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "helm",
+      "depNameTemplate": "argo-cd",
+      "registryUrlTemplate": "https://argoproj.github.io/argo-helm"
+    },
+    {
+      "customType": "regex",
+      "description": "Helm chart external-secrets: pinned again in ci/versions.env next to its SHA-256 (same PR as its Argo CD Application)",
+      "managerFilePatterns": [
+        "/^ci/versions\\.env$/"
+      ],
+      "matchStrings": [
+        "ESO_CHART_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "helm",
+      "depNameTemplate": "external-secrets",
+      "registryUrlTemplate": "https://charts.external-secrets.io"
+    },
+    {
+      "customType": "regex",
+      "description": "Shared CI tool pins: tag and the commit it must resolve to",
+      "managerFilePatterns": [
+        "/^ci/platform-ci\\.env$/"
+      ],
+      "matchStrings": [
+        "PLATFORM_CI_TAG=(?<currentValue>\\S+)\\s+PLATFORM_CI_COMMIT=(?<currentDigest>[a-f0-9]{40})"
+      ],
+      "datasourceTemplate": "git-tags",
+      "depNameTemplate": "https://github.com/MicheleCampi/inference-platform-ci"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "This repo's own release tags move with the release PR, not with Renovate",
+      "matchPackageNames": [
+        "https://github.com/MicheleCampi/gke-llm-inference-platform.git",
+        "https://github.com/MicheleCampi/gke-llm-inference-platform"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Operator: the Argo CD Application and ci/versions.env land in one PR",
+      "matchPackageNames": [
+        "https://github.com/MicheleCampi/vllm-coldstart-operator.git"
+      ],
+      "groupName": "vllm-coldstart-operator",
+      "prBodyNotes": [
+        "Read the operator's release notes for chart values and CRD changes; `validate` renders the chart and checks the manifests against its CRDs."
+      ]
+    },
+    {
+      "description": "Charts: the Argo CD Application and ci/versions.env share the dependency name, so they land in one PR",
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "argo-cd",
+        "external-secrets",
+        "alloy"
+      ],
+      "prBodyNotes": [
+        "Update the chart SHA-256 in `ci/versions.env` (`helm pull` then `sha256sum`); `validate` fails until it matches."
+      ]
+    },
+    {
+      "description": "vLLM GPU image: the L4 evidence is dated and states its version; a new engine version is not a new measurement",
+      "matchPackageNames": [
+        "vllm/vllm-openai"
+      ],
+      "groupName": "vLLM GPU image",
+      "prBodyNotes": [
+        "Re-render `teams/demo/qwen-7b-fleet.yaml` with model-promotion-bridge and the same `--image` (the file says do not edit). The README's L4 result stays at the version it was measured on."
+      ]
+    },
+    {
+      "description": "Majors wait for an explicit go on the dependency dashboard",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

@@ -12,7 +12,7 @@ spec:
   # team declares, which FleetServiceSpec does not carry yet.
   replicas: 0
   warmupStrategy: Eager
-  image: "vllm/vllm-openai:v0.11.0"
+  image: "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
   gpu: 1
   # Sized for a g2-standard-4 (4 vCPU / 16GB, ~3.5 CPU / ~12Gi allocatable).
   # Weights live in VRAM; RAM is for the process and loading. Estimate,

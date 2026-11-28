@@ -35,6 +35,14 @@ resource instances before it and none after it (09:55 UTC), and a later check
 of the project found no cluster or VM left. The debugging that got there
 is in [docs/phase3-narrative.md](docs/phase3-narrative.md).
 
+**Versions.** That run served `vllm/vllm-openai:v0.11.0` with operator
+v0.2.1: a dated measurement, kept as recorded. The pins on `main` are
+current: vLLM v0.34.0 (`vllm/vllm-openai`, by digest, the operator's own
+default image) and operator v0.18.0, the same releases the
+[EKS twin](https://github.com/MicheleCampi/eks-llm-inference-platform) runs
+(there on the vLLM CPU image). On GKE they are checked in CI, rendered and
+validated against the operator's CRDs, but have not yet run on an L4.
+
 ## Architecture
 
     Terraform (GCS backend)
@@ -47,7 +55,7 @@ is in [docs/phase3-narrative.md](docs/phase3-narrative.md).
         ├── argocd                    chart argo-cd 9.5.21        wave -1
         ├── external-secrets          chart 2.6.0                 wave -1
         ├── monitoring                SA, SecretStore, ExternalSecret  wave 0
-        ├── vllm-coldstart-operator   v0.10.0, qwen-7b on the L4   wave 0
+        ├── vllm-coldstart-operator   v0.18.0, qwen-7b on the L4   wave 0
         └── alloy                     chart 1.10.0 -> Grafana Cloud wave 1
       tenants/<team>/  namespace, GPU ResourceQuota, LimitRange, deny-all NetworkPolicy
 
