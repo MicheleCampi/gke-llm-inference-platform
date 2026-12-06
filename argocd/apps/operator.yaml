@@ -17,7 +17,7 @@ spec:
     # OCI repo without scheme, no repository Secret (public package).
     chart: vllm-coldstart-operator
     repoURL: ghcr.io/michelecampi/charts
-    targetRevision: 0.22.0
+    targetRevision: 0.23.0
     helm:
       releaseName: vllm-coldstart-operator
       # The chart ships an example VllmService by default. Here the models
