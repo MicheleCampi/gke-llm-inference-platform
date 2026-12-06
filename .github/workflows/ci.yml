@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Monday: the operator chart's tag and signature are re-checked (a moved tag
+  # or a rotated Sigstore root shows up within a week, not at the next PR).
+  schedule:
+    - cron: "23 6 * * 1"
 
 permissions:
   contents: read
@@ -34,3 +38,17 @@ jobs:
         run: bash ci/install-tools.sh
       - name: Validate, then self-test the checks
         run: bash ci/validate.sh
+
+  operator-chart:
+    name: operator chart (tag at the pinned digest, cosign signature, SLSA attestation, other signer refused)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/verify-operator-chart.sh

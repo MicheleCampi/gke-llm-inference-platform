@@ -30,7 +30,8 @@ same platform-ci-commit "$(git -C "$CI_BIN/platform-ci" rev-parse HEAD)" "$PLATF
 echo "== pins match what ArgoCD deploys"
 same pin-argocd-chart   "$(yq '.spec.sources[0].targetRevision' argocd/apps/argocd.yaml)"         "$ARGOCD_CHART_VERSION"
 same pin-eso-chart      "$(yq '.spec.source.targetRevision' argocd/apps/external-secrets.yaml)"   "$ESO_CHART_VERSION"
-same pin-operator       "$(yq '.spec.source.targetRevision' argocd/apps/operator.yaml)"           "$OPERATOR_TAG"
+same pin-operator-chart "$(yq '.spec.source.targetRevision' argocd/apps/operator.yaml)"           "$VCSO_CHART_VERSION"
+same pin-operator-repo  "$(yq '.spec.source.repoURL + "/" + .spec.source.chart' argocd/apps/operator.yaml)" ghcr.io/michelecampi/charts/vllm-coldstart-operator
 
 gmp_off() { # main.tf -> fails unless monitoring_config declares managed_prometheus off
   awk '/^  monitoring_config \{$/{m=1} m && /^    managed_prometheus \{$/{p=1} p && /^      enabled = false$/{ok=1} /^  \}$/{m=0; p=0} END{exit !ok}' "$1" \
@@ -76,10 +77,15 @@ pull() { # name repo version sha256
 }
 check chart-argocd pull argo-cd https://argoproj.github.io/argo-helm "$ARGOCD_CHART_VERSION" "$ARGOCD_CHART_SHA256"
 check chart-eso    pull external-secrets https://charts.external-secrets.io "$ESO_CHART_VERSION" "$ESO_CHART_SHA256"
-# Fetch the operator at the tag ArgoCD deploys, then require the tag to
-# resolve to the pinned commit: a moved or re-pointed tag fails the run.
-check operator-src sh -c "git init -q '$W/op' && git -C '$W/op' fetch -q --depth 1 https://github.com/MicheleCampi/vllm-coldstart-operator.git 'refs/tags/$OPERATOR_TAG:refs/tags/$OPERATOR_TAG' && git -C '$W/op' checkout -q 'refs/tags/$OPERATOR_TAG'"
-check operator-tag-commit tag_is "$W/op" "$OPERATOR_TAG" "$OPERATOR_COMMIT"
+# The operator chart ArgoCD deploys, from GHCR at the pinned SHA-256 (the tag
+# and the signature are checked by ci/verify-operator-chart.sh), unpacked to
+# $W/op/chart for the schema and render checks.
+pull_oci() { # name oci-ref version sha256
+  helm pull "$2" --version "$3" -d "$W" >/dev/null &&
+  [ "$(sha256sum "$W/$1-$3.tgz" | cut -d' ' -f1)" = "$4" ]
+}
+check chart-operator pull_oci vllm-coldstart-operator oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator "$VCSO_CHART_VERSION" "$VCSO_CHART_SHA256"
+mkdir -p "$W/op" && tar xzf "$W/vllm-coldstart-operator-$VCSO_CHART_VERSION.tgz" -C "$W/op" 2>/dev/null && mv "$W/op/vllm-coldstart-operator" "$W/op/chart"
 helm template argocd "$W/argo-cd-$ARGOCD_CHART_VERSION.tgz" 2>/dev/null | python3 "$W/served.py" applications.argoproj.io appprojects.argoproj.io > "$W/crd-argo.yaml"
 helm template eso "$W/external-secrets-$ESO_CHART_VERSION.tgz" 2>/dev/null | python3 "$W/served.py" secretstores.external-secrets.io externalsecrets.external-secrets.io > "$W/crd-eso.yaml"
 python3 "$W/served.py" vllmservices.inference.michelecampi.dev fleetservices.inference.michelecampi.dev < "$W/op/chart/crds/crd.yaml" > "$W/crd-op.yaml"
@@ -104,10 +110,22 @@ mkdir -p "$W/fleet" && cp -r argocd tenants teams "$W/fleet/" && cp ci/fixtures/
 check bridge-fleetservice-tenancy python3 ci/check-tenancy.py "$W/fleet"
 
 echo "== operator values, rendered with the operator chart"
-yq '.spec.source.helm.values' argocd/apps/operator.yaml > "$W/op-values.yaml"
-check operator-render sh -c "helm template vllm-coldstart-operator '$W/op/chart' -f '$W/op-values.yaml' > '$W/op-render.yaml'"
+# valuesObject, as ArgoCD reads it (until this release the check read
+# .helm.values, which the Application does not set, and rendered the chart
+# defaults). The chart declares kubeVersion >=1.34: render it for the
+# Kubernetes version the schemas are pinned to.
+yq '.spec.source.helm.valuesObject' argocd/apps/operator.yaml > "$W/op-values.yaml"
+same operator-values-read "$(yq '.reporter.enabled' "$W/op-values.yaml")" true
+OPK=(--kube-version "$K8S_SCHEMA_VERSION")
+check operator-render sh -c "helm template vllm-coldstart-operator '$W/op/chart' ${OPK[*]} -f '$W/op-values.yaml' > '$W/op-render.yaml'"
 check operator-values "${KC[@]}" "$W/op-render.yaml"
 grep -h Summary "$W/operator-values.log" | sed 's/^/  /'
+# The published chart runs the operator image by digest, never a moving tag.
+img_by_digest() { [[ $1 =~ ^ghcr\.io/michelecampi/vllm-coldstart-operator:${VCSO_CHART_VERSION//./\\.}@sha256:[0-9a-f]{64}$ ]] || { echo "not pinned by digest: $1"; return 1; }; }
+opimg=$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$W/op-render.yaml")
+check operator-image-by-digest img_by_digest "$opimg"
+echo "  $opimg"
+same operator-no-example "$(yq 'select(.kind == "VllmService") | .metadata.name' "$W/op-render.yaml" | wc -l)" 0
 
 echo "== alloy configuration, validated by the alloy that runs it"
 yq '.spec.source.helm.values' argocd/apps/alloy.yaml | yq '.alloy.configMap.content' > "$W/alloy.alloy"
@@ -121,10 +139,12 @@ echo "== workflows"
 check actionlint actionlint
 
 echo "== self-test: each case must be rejected for the reason named"
-yq '.example.spec.extraArgs[1] = 8192' "$W/op-values.yaml" > "$W/neg-values.yaml"
-helm template x "$W/op/chart" -f "$W/neg-values.yaml" > "$W/neg-values-render.yaml"
+# The example service (off in production) carries the negative cases.
+helm template x "$W/op/chart" "${OPK[@]}" --set example.enabled=true > "$W/op-example.yaml"
+yq '.example.enabled = true | .example.spec.extraArgs[1] = 8192' "$W/op/chart/values.yaml" > "$W/neg-values.yaml"
+helm template x "$W/op/chart" "${OPK[@]}" -f "$W/neg-values.yaml" > "$W/neg-values-render.yaml"
 expect_reject neg-number-in-helm-values "extraArgs/1': got number, want string" "${KC[@]}" "$W/neg-values-render.yaml"
-yq 'select(.kind=="VllmService") | .spec.gpuz = 1' "$W/op-render.yaml" > "$W/neg-unknown.yaml"
+yq 'select(.kind=="VllmService") | .spec.gpuz = 1' "$W/op-example.yaml" > "$W/neg-unknown.yaml"
 expect_reject neg-unknown-field "additional properties 'gpuz' not allowed" "${KC[@]}" "$W/neg-unknown.yaml"
 yq '(select(.kind=="SecretStore") | .apiVersion) = "external-secrets.io/v1beta1"' monitoring/grafana-secret.yaml > "$W/neg-v1beta1.yaml"
 expect_reject neg-unserved-api-version "could not find schema for SecretStore" "${KC[@]}" "$W/neg-v1beta1.yaml"
@@ -154,7 +174,7 @@ yq '(select(.kind=="VllmService") | .spec.objective.percentile) = 100' teams/dem
 expect_reject neg-objective-out-of-range "99.9" "${KC[@]}" "$W/neg-objective.yaml"
 yq '.spec.gpu = 1' ci/fixtures/bridge-fleetservice.yaml > "$W/neg-fleet-gpu.yaml"
 expect_reject neg-fleet-gpu-outside-template "additional properties 'gpu' not allowed" "${KC[@]}" "$W/neg-fleet-gpu.yaml"
-expect_reject neg-tag-not-pinned-commit "resolves to $OPERATOR_COMMIT, not the pinned" tag_is "$W/op" "$OPERATOR_TAG" 0000000000000000000000000000000000000000
+expect_reject neg-operator-image-by-tag "not pinned by digest" img_by_digest "ghcr.io/michelecampi/vllm-coldstart-operator:$VCSO_CHART_VERSION"
 
 sed 's/prometheus.scrape "vllm"/prometheus.scrapez "vllm"/' "$W/alloy.alloy" > "$W/neg-alloy.alloy"
 expect_reject neg-alloy-component "validation failed" "${ALLOY[@]}" /c/neg-alloy.alloy

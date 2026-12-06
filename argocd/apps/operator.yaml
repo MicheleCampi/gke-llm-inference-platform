@@ -10,14 +10,20 @@ metadata:
 spec:
   project: workloads
   source:
-    repoURL: https://github.com/MicheleCampi/vllm-coldstart-operator.git
-    targetRevision: v0.18.0
-    path: chart
+    # The signed OCI chart the operator's release workflow publishes
+    # (operator ADR-0032), image pinned by digest inside. Version, manifest
+    # digest and SHA-256 pinned in ci/versions.env; ci.yml job
+    # operator-chart verifies the cosign signature and SLSA attestation.
+    # OCI repo without scheme, no repository Secret (public package).
+    chart: vllm-coldstart-operator
+    repoURL: ghcr.io/michelecampi/charts
+    targetRevision: 0.22.0
     helm:
       releaseName: vllm-coldstart-operator
       # The chart ships an example VllmService by default. Here the models
       # come from the tenant apps (team-demo), so the example only competed
       # for the single L4: it stayed Pending all of B-009 (D-0139).
+      # Off by default since chart 0.22.0; kept explicit.
       valuesObject:
         example:
           enabled: false
