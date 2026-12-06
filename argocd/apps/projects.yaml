@@ -1,4 +1,4 @@
-# Threat model E3. Kinds derived from rendered manifests (operator chart v0.18.0, alloy 1.10.0, monitoring/).
+# Threat model E3. Kinds derived from rendered manifests (operator chart 0.22.0, alloy 1.10.0, monitoring/).
 # platform is cluster-admin by construction (Argo CD manages itself). root-app stays in default (bootstrap).
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -36,7 +36,7 @@ spec:
   description: 'Operator and observability: 3 repos, 2 namespaces, 4 cluster kinds'
   sourceRepos:
   - https://github.com/MicheleCampi/gke-llm-inference-platform.git
-  - https://github.com/MicheleCampi/vllm-coldstart-operator.git
+  - ghcr.io/michelecampi/charts
   - https://grafana.github.io/helm-charts
   destinations:
   - server: https://kubernetes.default.svc

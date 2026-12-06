@@ -34,15 +34,15 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Operator tag and the commit it must resolve to, pinned again in ci/versions.env (same PR as argocd/apps/operator.yaml)",
+      "description": "Operator chart (OCI, GHCR, signed): version and manifest digest pinned again in ci/versions.env (same PR as argocd/apps/operator.yaml)",
       "managerFilePatterns": [
         "/^ci/versions\\.env$/"
       ],
       "matchStrings": [
-        "OPERATOR_TAG=(?<currentValue>\\S+)\\s+OPERATOR_COMMIT=(?<currentDigest>[a-f0-9]{40})"
+        "VCSO_CHART_VERSION=(?<currentValue>\\S+)\\nVCSO_CHART_DIGEST=(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
-      "datasourceTemplate": "git-tags",
-      "depNameTemplate": "https://github.com/MicheleCampi/vllm-coldstart-operator.git"
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "ghcr.io/michelecampi/charts/vllm-coldstart-operator"
     },
     {
       "customType": "regex",
@@ -95,11 +95,12 @@
     {
       "description": "Operator: the Argo CD Application and ci/versions.env land in one PR",
       "matchPackageNames": [
-        "https://github.com/MicheleCampi/vllm-coldstart-operator.git"
+        "ghcr.io/michelecampi/charts/vllm-coldstart-operator"
       ],
       "groupName": "vllm-coldstart-operator",
       "prBodyNotes": [
-        "Read the operator's release notes for chart values and CRD changes; `validate` renders the chart and checks the manifests against its CRDs."
+        "Update `VCSO_CHART_SHA256` in `ci/versions.env` (`helm pull oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator --version <version>` then `sha256sum`); `validate` fails until it matches. Job `operator-chart` re-verifies the cosign signature and SLSA attestation of the new digest.",
+        "Read the operator CHANGELOG for chart values and CRD changes; `validate` renders the chart and checks the manifests against its CRDs."
       ]
     },
     {
