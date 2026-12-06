@@ -38,7 +38,7 @@ is in [docs/phase3-narrative.md](docs/phase3-narrative.md).
 **Versions.** That run served `vllm/vllm-openai:v0.11.0` with operator
 v0.2.1: a dated measurement, kept as recorded. The pins on `main` are
 current: vLLM v0.34.0 (`vllm/vllm-openai`, by digest, the operator's own
-default image) and operator 0.22.0, the same releases the
+default image) and operator 0.23.0, the same releases the
 [EKS twin](https://github.com/MicheleCampi/eks-llm-inference-platform) runs
 (there on the vLLM CPU image). The operator comes from its signed OCI chart
 (`oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator`, image by
@@ -59,7 +59,7 @@ but have not yet run on an L4.
         ├── argocd                    chart argo-cd 9.5.21        wave -1
         ├── external-secrets          chart 2.6.0                 wave -1
         ├── monitoring                SA, SecretStore, ExternalSecret  wave 0
-        ├── vllm-coldstart-operator   chart 0.22.0 (OCI, signed)   wave 0
+        ├── vllm-coldstart-operator   chart 0.23.0 (OCI, signed)   wave 0
         └── alloy                     chart 1.10.0 -> Grafana Cloud wave 1
       tenants/<team>/  namespace, GPU ResourceQuota, LimitRange, deny-all NetworkPolicy
 
