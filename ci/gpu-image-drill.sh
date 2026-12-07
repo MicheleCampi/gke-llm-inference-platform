@@ -3,9 +3,9 @@
 # docs/runbooks/live-a032.md, section 0). Runs INSIDE the image, on a runner
 # with no GPU, and checks what can be checked without one:
 #   D1 CUDA runtime of the image, and the driver floor it implies.
-#   D2 shared libraries resolve with the LD_LIBRARY_PATH the operator sets on
-#      GPU pods (/usr/local/nvidia/lib64 only); the only misses allowed are the
-#      driver's own libraries, which GKE mounts there on a GPU node.
+#   D2 vLLM's compiled extensions load with the LD_LIBRARY_PATH the operator
+#      sets on GPU pods (/usr/local/nvidia/lib64 only); the only misses allowed
+#      are the driver's own libraries, which GKE mounts there on a GPU node.
 #   D3 every flag the operator renders for the fleet, and every flag the
 #      runbook passes to `vllm bench serve`, exists in this vLLM.
 #   D4 the result keys ci/ladder-summary.py reads are written by this vLLM's
@@ -24,41 +24,54 @@ case "${CUDA_VERSION:-}" in
   *)    bad "D1 unknown CUDA_VERSION '${CUDA_VERSION:-}'";;
 esac
 
-echo "== D2 shared libraries with the operator's LD_LIBRARY_PATH"
-SITE=$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
-DRIVER_LIBS='^(libcuda\.so\.1|libcuda\.so|libnvidia-ml\.so\.1|libnvidia-ptxjitcompiler\.so\.1|libnvidia-nvvm\.so\.4)$'
-check_ld() { # label LD_LIBRARY_PATH -> prints libraries not found outside the driver set
-  local miss
-  miss=$(find "$SITE/vllm" "$SITE/torch/lib" -name '*.so*' -type f 2>/dev/null \
-    | while read -r f; do LD_LIBRARY_PATH="$2" ldd "$f" 2>/dev/null | awk -v f="$f" '/not found/{print $1"\t"f}'; done \
-    | sort -u)
-  local other
-  other=$(printf '%s\n' "$miss" | awk -F'\t' 'NF' | cut -f1 | sort -u | grep -Ev "$DRIVER_LIBS" || true)
-  echo "[$1] missing (all): $(printf '%s\n' "$miss" | awk -F'\t' 'NF' | cut -f1 | sort -u | paste -sd' ')"
-  if [ -n "$other" ]; then
-    echo "[$1] missing outside the driver set:"; printf '%s\n' "$miss" | grep -E "^($(echo "$other" | paste -sd'|'))"$'\t' | head -20
-    return 1
-  fi
-}
-check_ld operator /usr/local/nvidia/lib64 && ok "D2 operator LD_LIBRARY_PATH: only driver libraries missing" || bad "D2 operator LD_LIBRARY_PATH drops a library the image needs"
-# Control arm: the image's own LD_LIBRARY_PATH, to show what the override changes.
-check_ld image "$LD_LIBRARY_PATH" && ok "D2 control (image LD_LIBRARY_PATH)" || echo "INFO D2 control arm also misses libraries (see above)"
+echo "== D2 extensions load with the LD_LIBRARY_PATH the operator sets"
+# ldd alone cannot answer this: vLLM's extensions need libtorch/libc10, which
+# the dynamic loader finds only after Python has imported torch. So each
+# extension is imported the way vLLM imports it, after torch, under the
+# operator's LD_LIBRARY_PATH and, as control, under the image's own. The only
+# failures allowed are the driver's libraries (libcuda, libnvidia-*), which
+# GKE mounts under /usr/local/nvidia/lib64 on a GPU node and are absent here.
+cat > /tmp/load.py <<'PY'
+import glob, importlib, os, re, sys, sysconfig
+import torch  # noqa: F401 (vLLM imports torch first; its libraries load here)
+site = sysconfig.get_paths()["purelib"]
+bad, driver, ok = [], [], 0
+for f in sorted(glob.glob(os.path.join(site, "vllm", "**", "*.so"), recursive=True)):
+    mod = os.path.relpath(f, site)[:-3].split(".")[0].replace(os.sep, ".")
+    try:
+        importlib.import_module(mod)
+        ok += 1
+    except Exception as e:  # ImportError, OSError, or an init error
+        msg = str(e).splitlines()[0][:200]
+        (driver if re.search(r"libcuda\.so|libnvidia-", msg) else bad).append(f"{mod}: {msg}")
+print(f"loaded {ok}, driver-only misses {len(driver)}, other failures {len(bad)}")
+for line in driver[:5]:
+    print("  driver:", line)
+for line in bad:
+    print("  OTHER:", line)
+sys.exit(1 if bad else 0)
+PY
+echo "[operator] LD_LIBRARY_PATH=/usr/local/nvidia/lib64"
+LD_LIBRARY_PATH=/usr/local/nvidia/lib64 python3 /tmp/load.py && ok "D2 extensions load under the operator's LD_LIBRARY_PATH (only driver libraries missing)" || bad "D2 an extension fails to load under the operator's LD_LIBRARY_PATH"
+echo "[control] image LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+python3 /tmp/load.py >/dev/null 2>&1 && echo "INFO D2 control arm: loads" || echo "INFO D2 control arm: fails too (same image, not the override)"
 python3 - <<'PY' && ok "D2 python imports (torch, vllm) without a GPU" || bad "D2 python imports"
 import torch, vllm
 print("torch", torch.__version__, "cuda", torch.version.cuda, "vllm", vllm.__version__)
 PY
 
 echo "== D3 flags"
-SERVE_HELP=$(vllm serve --help=all 2>/dev/null)
-[ -n "$SERVE_HELP" ] || { SERVE_HELP=$(vllm serve --help 2>&1); }
+SERVE_HELP=$(vllm serve --help=all 2>&1); rc=$?
+echo "vllm serve --help=all: exit $rc, $(wc -l <<<"$SERVE_HELP") lines"; head -5 <<<"$SERVE_HELP"; [ "$rc" = 0 ] || tail -15 <<<"$SERVE_HELP"
 for f in --host --port --served-model-name --enforce-eager --shutdown-timeout --revision; do
-  grep -q -- "$f\b" <<<"$SERVE_HELP" && ok "D3 vllm serve $f" || bad "D3 vllm serve has no $f"
+  grep -qE -- "(^|[ ,])$f([ =,]|$)" <<<"$SERVE_HELP" && ok "D3 vllm serve $f" || bad "D3 vllm serve has no $f"
 done
-BENCH_HELP=$(vllm bench serve --help 2>&1)
+BENCH_HELP=$(vllm bench serve --help=all 2>&1); rc=$?
+echo "vllm bench serve --help=all: exit $rc, $(wc -l <<<"$BENCH_HELP") lines"; head -5 <<<"$BENCH_HELP"; [ "$rc" = 0 ] || tail -15 <<<"$BENCH_HELP"
 for f in --base-url --model --tokenizer --dataset-name --random-input-len --random-output-len --num-prompts \
          --request-rate --max-concurrency --seed --percentile-metrics --metric-percentiles --ignore-eos \
          --save-result --result-dir --result-filename; do
-  grep -q -- "$f\b" <<<"$BENCH_HELP" && ok "D3 vllm bench serve $f" || bad "D3 vllm bench serve has no $f"
+  grep -qE -- "(^|[ ,])$f([ =,]|$)" <<<"$BENCH_HELP" && ok "D3 vllm bench serve $f" || bad "D3 vllm bench serve has no $f"
 done
 
 echo "== D4 result keys read by ci/ladder-summary.py"
