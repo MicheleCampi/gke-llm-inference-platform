@@ -24,6 +24,8 @@ case "${CUDA_VERSION:-}" in
   *)    bad "D1 unknown CUDA_VERSION '${CUDA_VERSION:-}'";;
 esac
 
+SITE=$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+
 echo "== D2 extensions load with the LD_LIBRARY_PATH the operator sets"
 # ldd alone cannot answer this: vLLM's extensions need libtorch/libc10, which
 # the dynamic loader finds only after Python has imported torch. So each
@@ -32,14 +34,17 @@ echo "== D2 extensions load with the LD_LIBRARY_PATH the operator sets"
 # failures allowed are the driver's libraries (libcuda, libnvidia-*), which
 # GKE mounts under /usr/local/nvidia/lib64 on a GPU node and are absent here.
 cat > /tmp/load.py <<'PY'
-import glob, importlib, os, re, sys, sysconfig
+import glob, importlib.util, os, re, sys, sysconfig
 import torch  # noqa: F401 (vLLM imports torch first; its libraries load here)
 site = sysconfig.get_paths()["purelib"]
 bad, driver, ok = [], [], 0
 for f in sorted(glob.glob(os.path.join(site, "vllm", "**", "*.so"), recursive=True)):
     mod = os.path.relpath(f, site)[:-3].split(".")[0].replace(os.sep, ".")
     try:
-        importlib.import_module(mod)
+        # The extension file itself, not its package: a package __init__ can
+        # replace the loader's error with its own message (vllm_flash_attn).
+        spec = importlib.util.spec_from_file_location(mod, f)
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
         ok += 1
     except Exception as e:  # ImportError, OSError, or an init error
         msg = str(e).splitlines()[0][:200]
@@ -61,10 +66,14 @@ print("torch", torch.__version__, "cuda", torch.version.cuda, "vllm", vllm.__ver
 PY
 
 echo "== D3 flags"
-SERVE_HELP=$(vllm serve --help=all 2>&1); rc=$?
-echo "vllm serve --help=all: exit $rc, $(wc -l <<<"$SERVE_HELP") lines"; head -5 <<<"$SERVE_HELP"; [ "$rc" = 0 ] || tail -15 <<<"$SERVE_HELP"
+# `vllm serve --help` builds the engine config, which infers the device and
+# fails with no GPU ("Failed to infer device type", seen in this drill). vLLM
+# derives each serve flag from a config dataclass field (--enforce-eager from
+# enforce_eager), so the check reads the field declarations instead.
 for f in --host --port --served-model-name --enforce-eager --shutdown-timeout --revision; do
-  grep -qE -- "(^|[ ,])$f([ =,]|$)" <<<"$SERVE_HELP" && ok "D3 vllm serve $f" || bad "D3 vllm serve has no $f"
+  field=$(tr - _ <<<"${f#--}")
+  hit=$(grep -rlE "^    ${field}: " "$SITE/vllm/engine/arg_utils.py" "$SITE/vllm/entrypoints" "$SITE/vllm/config" 2>/dev/null | head -1)
+  [ -n "$hit" ] && ok "D3 vllm serve $f (field ${field} in ${hit#$SITE/})" || bad "D3 vllm serve: no field ${field} for $f"
 done
 BENCH_HELP=$(vllm bench serve --help=all 2>&1); rc=$?
 echo "vllm bench serve --help=all: exit $rc, $(wc -l <<<"$BENCH_HELP") lines"; head -5 <<<"$BENCH_HELP"; [ "$rc" = 0 ] || tail -15 <<<"$BENCH_HELP"
