@@ -1,0 +1,54 @@
+name: gpu-image-drill
+
+# Zero-cost drill of the vLLM GPU image the team-demo fleet serves, before a
+# paid L4 session (docs/runbooks/live-a032.md, section 0). No GPU here: it
+# checks the CUDA runtime and the driver it needs, the shared libraries under
+# the operator's LD_LIBRARY_PATH, the flags the operator and the runbook pass,
+# and the benchmark result keys ci/ladder-summary.py reads
+# (ci/gpu-image-drill.sh). It runs when the image or the drill changes.
+on:
+  pull_request:
+    paths:
+      - teams/**
+      - ci/gpu-image-drill.sh
+      - ci/ladder-summary.py
+      - .github/workflows/gpu-image-drill.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-image-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drill:
+    name: vLLM GPU image drill (no GPU, cost 0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Image the fleet serves (by digest)
+        id: img
+        run: |
+          set -euo pipefail
+          img=$(yq '.spec.template.image' teams/demo/qwen-7b-fleet.yaml)
+          [[ $img =~ ^vllm/vllm-openai:v[0-9.]+@sha256:[0-9a-f]{64}$ ]] || { echo "not pinned by digest: $img"; exit 1; }
+          echo "image=$img" >> "$GITHUB_OUTPUT"
+          echo "image: $img"
+      - name: Free disk for a ~10 GB compressed image
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h / | tail -1
+      - name: Pull (amd64)
+        run: |
+          start=$(date +%s)
+          docker pull --platform linux/amd64 "${{ steps.img.outputs.image }}"
+          echo "pull took $(( $(date +%s) - start )) s on the runner"
+          df -h / | tail -1
+      - name: Drill
+        run: docker run --rm --platform linux/amd64 --entrypoint bash -v "$PWD/ci:/ci:ro" "${{ steps.img.outputs.image }}" /ci/gpu-image-drill.sh

@@ -20,7 +20,7 @@ the same operator, deployed through an ArgoCD app-of-apps, on a different cloud.
 - **Multi-tenancy**: a namespace per team with GPU quota and deny-all
   NetworkPolicy, onboarded by one command and checked in CI ([Teams](#teams)).
 - **CI without credentials**: SHA-256-pinned tools, trivy, `kubeconform`
-  against the deployed CRDs, seven broken inputs that must each be rejected,
+  against the deployed CRDs, 18 broken inputs that must each be rejected,
   and a keyless `terraform plan` on pull requests behind a required reviewer
   ([Continuous integration](#continuous-integration)).
 - **Evidence**: one end-to-end run on a real L4 GPU, recorded below.
@@ -45,7 +45,13 @@ default image) and operator 0.23.0, the same releases the
 digest); CI pins version, digest and SHA-256 and verifies the cosign
 signature and SLSA attestation (`ci/verify-operator-chart.sh`). On GKE these
 pins are checked in CI, rendered and validated against the operator's CRDs,
-but have not yet run on an L4.
+but have not yet run on an L4. The first session that runs them is
+prepared, at no cost, in [docs/runbooks/live-a032.md](docs/runbooks/live-a032.md):
+hypotheses written before, a zero-cost drill of the GPU image in CI
+([gpu-image-drill](.github/workflows/gpu-image-drill.yml)), and one finding
+already fixed: vLLM v0.34.0 is CUDA 13.0 and needs the R580 driver, while
+GKE's `DEFAULT` driver for the L4 is R535, so the GPU pool now asks for
+`LATEST`.
 
 ## Architecture
 
@@ -182,11 +188,13 @@ No cloud credentials, no Terraform state, no cluster. What it checks:
   workflow.
 
 **Self-test.** A check that cannot fail proves nothing, so every run also
-feeds in seven broken inputs and requires each to be rejected for the reason
-named: a number in `extraArgs`, an unknown field in a `VllmService`, a
-`SecretStore` at an API version the chart does not serve (`v1beta1`), an
-unformatted Terraform file, a cluster without resource labels, a token in a
-file, and a pinned operator commit the tag does not resolve to. If one is
+feeds in 18 broken inputs and requires each to be rejected for the reason
+named, among them: a number in `extraArgs`, an unknown field in a
+`VllmService`, a `SecretStore` at an API version the chart does not serve
+(`v1beta1`), an unformatted Terraform file, a cluster without resource
+labels, a token in a file, a team that may edit its own quota, an operator
+image by tag, managed Prometheus turned on, and a GPU driver default other
+than `LATEST` (CUDA 13 images need the R580 driver). If one is
 accepted, or rejected for another reason, the run fails.
 
 The validation workflow uses one action, `actions/checkout`, pinned by commit,
@@ -246,6 +254,10 @@ See [docs/upgrade-and-dr.md](docs/upgrade-and-dr.md) for upgrades and disaster r
 
 ## Limits
 
+- The platform charts (argo-cd 9.5.21, external-secrets 2.6.0, alloy 1.10.0)
+  are behind the EKS twin (external-secrets 2.15.0, alloy 1.16.0): Renovate
+  is configured here but has not opened a pull request yet. Only vLLM and the
+  operator are on current releases.
 - `monitoring` was OutOfSync while Healthy in the run: the Secret that
   external-secrets creates differs from Git by construction. The
   `ignoreDifferences` fix (commit `e9fd20e`) came after the run and has not

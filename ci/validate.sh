@@ -38,11 +38,21 @@ gmp_off() { # main.tf -> fails unless monitoring_config declares managed_prometh
     || { echo "managed_prometheus is not declared off in $1"; return 1; }
 }
 
+drv_latest() { # variables.tf -> fails unless gpu_driver_version defaults to LATEST (CUDA 13 needs R580)
+  awk '/^variable "gpu_driver_version" \{$/{v=1} v && /^  default     = "LATEST"$/{ok=1} v && /^\}$/{v=0} END{exit !ok}' "$1" \
+    || { echo "gpu_driver_version does not default to LATEST in $1"; return 1; }
+}
+
+echo "== live A-032 verdicts: the summarizer's own self-test"
+check ladder-summary-self-test python3 ci/ladder-summary.py --self-test
+
 echo "== terraform"
 check tf-fmt      sh -c "terraform -chdir=terraform fmt -check -recursive -diff && terraform -chdir=bootstrap fmt -check -recursive -diff"
 check tf-init     terraform -chdir=terraform init -backend=false -lockfile=readonly -input=false -no-color
 check tf-validate terraform -chdir=terraform validate -no-color
 check tf-managed-prometheus-off gmp_off terraform/modules/gke-gpu/main.tf
+check tf-gpu-driver-latest drv_latest terraform/modules/gke-gpu/variables.tf
+same tf-gpu-driver-not-overridden "$(grep -c gpu_driver_version terraform/main.tf || true)" 0
 check bootstrap-init     terraform -chdir=bootstrap/ci-identity init -backend=false -lockfile=readonly -input=false -no-color
 check bootstrap-validate terraform -chdir=bootstrap/ci-identity validate -no-color
 
@@ -180,6 +190,8 @@ sed 's/prometheus.scrape "vllm"/prometheus.scrapez "vllm"/' "$W/alloy.alloy" > "
 expect_reject neg-alloy-component "validation failed" "${ALLOY[@]}" /c/neg-alloy.alloy
 sed 's/^      enabled = false$/      enabled = true/' terraform/modules/gke-gpu/main.tf > "$W/neg-gmp-main.tf"
 expect_reject neg-managed-prometheus-on "managed_prometheus is not declared off" gmp_off "$W/neg-gmp-main.tf"
+sed 's/^  default     = "LATEST"$/  default     = "DEFAULT"/' terraform/modules/gke-gpu/variables.tf > "$W/neg-drv-variables.tf"
+expect_reject neg-gpu-driver-default "gpu_driver_version does not default to LATEST" drv_latest "$W/neg-drv-variables.tf"
 
 echo; if [ "$fail" = 0 ]; then echo "RESULT: all checks passed"; else echo "RESULT: failed"; fi
 exit "$fail"
