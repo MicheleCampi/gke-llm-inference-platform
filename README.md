@@ -23,7 +23,9 @@ the same operator, deployed through an ArgoCD app-of-apps, on a different cloud.
   against the deployed CRDs, 18 broken inputs that must each be rejected,
   and a keyless `terraform plan` on pull requests behind a required reviewer
   ([Continuous integration](#continuous-integration)).
-- **Evidence**: one end-to-end run on a real L4 GPU, recorded below.
+- **Evidence**: end-to-end runs on a real L4 GPU: 2026-06-14 (vLLM v0.11.0,
+  recorded below) and 2026-12-07 on the current pins, with latency, capacity
+  at the SLO and cost per token ([live A-032](docs/evidence/live-a032-2026-12-07.md)).
 
 **End to end on a real GPU, 2026-06-14**
 ([evidence](docs/evidence/e2e-2026-06-14/)): six ArgoCD Applications, all
@@ -45,13 +47,17 @@ default image) and operator 0.23.0, the same releases the
 digest); CI pins version, digest and SHA-256 and verifies the cosign
 signature and SLSA attestation (`ci/verify-operator-chart.sh`). On GKE these
 pins are checked in CI, rendered and validated against the operator's CRDs,
-but have not yet run on an L4. The first session that runs them is
-prepared, at no cost, in [docs/runbooks/live-a032.md](docs/runbooks/live-a032.md):
-hypotheses written before, a zero-cost drill of the GPU image in CI
-([gpu-image-drill](.github/workflows/gpu-image-drill.yml)), and one finding
-already fixed: vLLM v0.34.0 is CUDA 13.0 and needs the R580 driver, while
-GKE's `DEFAULT` driver for the L4 is R535, so the GPU pool now asks for
-`LATEST`.
+and **ran on a real L4 on 2026-12-07** (live A-032,
+[evidence](docs/evidence/live-a032-2026-12-07.md)): vLLM v0.34.0 served
+Qwen2.5-7B-Instruct on the R580 driver under operator 0.23.0, after the
+operator scaled the GPU pool from zero by itself; at the SLO (TTFT p95 <= 1 s,
+TPOT p95 <= 100 ms) one L4 holds 2 req/s of 512-in/128-out requests, at
+0.76 EUR per million output tokens (GPU node price); sequential decode
+56.7 ms per token against 61.9 ms on v0.11.0 in November (similar, not
+identical prompts). One finding was fixed before spending: vLLM v0.34.0 is
+CUDA 13.0 and needs the R580 driver, while GKE's `DEFAULT` driver for the L4
+is R535, so the GPU pool asks for `LATEST`. Hypotheses, stops and commands:
+[docs/runbooks/live-a032.md](docs/runbooks/live-a032.md).
 
 ## Architecture
 
@@ -258,10 +264,10 @@ See [docs/upgrade-and-dr.md](docs/upgrade-and-dr.md) for upgrades and disaster r
   are behind the EKS twin (external-secrets 2.15.0, alloy 1.16.0): Renovate
   is configured here but has not opened a pull request yet. Only vLLM and the
   operator are on current releases.
-- `monitoring` was OutOfSync while Healthy in the run: the Secret that
-  external-secrets creates differs from Git by construction. The
-  `ignoreDifferences` fix (commit `e9fd20e`) came after the run and has not
-  been applied to a live cluster.
+- `monitoring` is OutOfSync while Healthy: in the run of 2026-06-14 and again
+  on 2026-12-07 (A-032), now located on the `ExternalSecret
+  grafana-cloud-credentials`; the `ignoreDifferences` of commit `e9fd20e`
+  does not cover it. Open.
 - One GPU node and the default rolling-update strategy: finding 4 can recur.
 - Lab profile: non-HA ArgoCD, a single-zone system pool.
 - The [bootstrap](docs/bootstrap.md) is outside Terraform, except the CI identity, a Terraform
