@@ -46,10 +46,15 @@ def load(path):
 
 def summarize(dirpath, gpu_eur_h, cluster_eur_h):
     out, verdicts = [], {}
-    first = load(os.path.join(dirpath, "first.json"))
     c0 = load(os.path.join(dirpath, "c0.json"))
-    h4 = first["ttft_p95"] <= FIRST_VS_C0 * c0["ttft_med"]
-    verdicts["H4"] = (h4, f"first request TTFT {first['ttft_p95']:.0f} ms vs C0 median {c0['ttft_med']:.0f} ms (limit {FIRST_VS_C0}x)")
+    fp = os.path.join(dirpath, "first.json")
+    if os.path.exists(fp):
+        first = load(fp)
+        h4 = first["ttft_p95"] <= FIRST_VS_C0 * c0["ttft_med"]
+        verdicts["H4"] = (h4, f"first request TTFT {first['ttft_p95']:.0f} ms vs C0 median {c0['ttft_med']:.0f} ms (limit {FIRST_VS_C0}x)")
+    else:
+        # Not measured is its own verdict: never a pass (A-032, 2026-12-07).
+        verdicts["H4"] = (None, "first request after Ready not measured (no first.json)")
     h5 = c0["tpot_mean"] <= V0110_TPOT_MEAN_MS * H5_TOLERANCE
     verdicts["H5"] = (h5, f"C0 TPOT mean {c0['tpot_mean']:.1f} ms vs v0.11.0 {V0110_TPOT_MEAN_MS} ms (limit +{(H5_TOLERANCE - 1) * 100:.0f} %)")
 
@@ -83,7 +88,7 @@ def summarize(dirpath, gpu_eur_h, cluster_eur_h):
         verdicts["H7"] = (False, "no knee: no rate met the SLO")
     out.append("")
     for k, (v, why) in verdicts.items():
-        out.append(f"{k} {'HOLDS' if v else 'REFUTED'}: {why}")
+        out.append(f"{k} {'NOT MEASURED' if v is None else 'HOLDS' if v else 'REFUTED'}: {why}")
     return "\n".join(out), verdicts
 
 
@@ -107,6 +112,9 @@ def self_test():
         json.dump(res(2, 1200, 90), open(os.path.join(d, "r2.json"), "w"))
         _, v = summarize(d, 0.6, 0.2)
         assert not v["H6"][0] and "knee 1" in v["H6"][1], v
+        os.remove(os.path.join(d, "first.json"))
+        _, v = summarize(d, 0.6, 0.2)
+        assert v["H4"][0] is None, v
         bad = res(1, 100, 60); del bad["p95_tpot_ms"]
         json.dump(bad, open(os.path.join(d, "c0.json"), "w"))
         try:

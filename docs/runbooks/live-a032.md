@@ -88,7 +88,7 @@ H5 compares with B-010, whose prompts were not the same (B-010: ~40 in,
 
     cd ~/gke-llm-inference-platform && git fetch -q --tags origin && git checkout -q main && git pull -q && scripts/promote-tag.sh --check v0.9.1 && mkdir -p ~/a032
 
-    gcloud config get-value project && gcloud auth list --filter=status:ACTIVE --format='value(account)'
+    gcloud config get-value project
 
 Prices of the day (BUDGET rule 2); paste the output in the thread, the
 BUDGET row is updated before the apply if a price moved:
@@ -111,7 +111,7 @@ Nothing is running, and the Grafana secret exists:
 optim-dev's public address must be the CIDR in the `AUTHORIZED_NETWORKS`
 repository secret, or `kubectl` cannot reach the control plane:
 
-    curl -s https://ifconfig.me; echo
+    curl -4 -s https://ifconfig.me; echo
 
 Drill green: the `gpu-image-drill` check on the PR that prepared v0.9.1.
 
@@ -147,42 +147,40 @@ Argo CD, once (helm `--wait` is silent, so the line prints the Pods every 15 s):
 
     scripts/promote-tag.sh v0.9.1; date -u +%T
 
-Watch the Applications until all are Synced and Healthy (H1 clock: 30 min):
+Watch the Applications until all are Synced and Healthy; the line stops at
+the H1 clock (30 min) whatever the state. Do not wait on it for the GPU: the
+GPU watch of section 3 starts as soon as `team-demo` is Synced, in a second
+terminal or right after this line (A-032 lost 35 min here, finding 2):
 
-    until kubectl -n argocd get applications --no-headers -o custom-columns=N:.metadata.name,S:.status.sync.status,H:.status.health.status | tee ~/a032/apps.txt | awk '$2!="Synced"||$3!="Healthy"{b=1} END{exit b}'; do echo "$(date -u +%T) $(awk '$2!="Synced"||$3!="Healthy"{print $1":"$2"/"$3}' ~/a032/apps.txt | paste -sd' ')"; sleep 20; done; date -u +%T; cat ~/a032/apps.txt
+    D=$(( $(date +%s) + 1800 )); until kubectl -n argocd get applications --no-headers -o custom-columns=N:.metadata.name,S:.status.sync.status,H:.status.health.status | tee ~/a032/apps.txt | awk '$2!="Synced"||$3!="Healthy"{b=1} END{exit b}'; do [ "$(date +%s)" -gt "$D" ] && { echo "H1 CLOCK OVER: not all Synced/Healthy"; break; }; echo "$(date -u +%T) $(awk '$2!="Synced"||$3!="Healthy"{print $1":"$2"/"$3}' ~/a032/apps.txt | paste -sd' ')"; sleep 20; done; date -u +%T; cat ~/a032/apps.txt
 
 H1 reads (operator image by digest, no GMP collectors, node service account):
 
     kubectl -n vllm-system get pods -o jsonpath='{range .items[*]}{.metadata.name} {.spec.containers[0].image}{"\n"}{end}' | tee ~/a032/h1-operator.txt; kubectl get pods -n gmp-system --no-headers 2>&1 | tee ~/a032/h1-gmp.txt; gcloud container node-pools describe system-pool --cluster capstone-inference --region us-central1 --format="value(config.serviceAccount)" | tee ~/a032/h1-node-sa.txt
 
-## 3. GPU from zero (H2, H0)
+## 3. GPU from zero (H2, H0, H3) and the first request (H4)
 
 The team-demo Application delivers the FleetService; nobody creates a Pod by
-hand. One line every 15 s until the fleet serves (H3 clock starts at the GPU
-node Ready time this line prints):
+hand. One background job, so an SSH drop stops nothing: it waits until the
+fleet serves and sends the first request **immediately** after Ready (H4).
+The H3 clock starts at the GPU node Ready time it logs.
 
-    until [ "$(kubectl -n team-demo get fleetservice qwen-7b-fleet -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" = 1 ]; do echo "$(date -u +%T) fleet=$(kubectl -n team-demo get fleetservice qwen-7b-fleet -o jsonpath='{.status.phase}' 2>/dev/null) gpu-node=$(kubectl get nodes -l cloud.google.com/gke-nodepool=gpu-pool --no-headers 2>/dev/null | awk '{print $1":"$2}' | paste -sd,) pods=$(kubectl -n team-demo get pods --no-headers 2>/dev/null | awk '{print $1":"$3":"$4}' | paste -sd' ')"; sleep 15; done; date -u +%T; echo FLEET READY
+    rm -f ~/a032/gpu.log; nohup bash -c 'until [ "$(kubectl -n team-demo get fleetservice qwen-7b-fleet -o jsonpath="{.status.readyReplicas}" 2>/dev/null)" = 1 ]; do echo "$(date -u +%T) fleet=$(kubectl -n team-demo get fleetservice qwen-7b-fleet -o jsonpath="{.status.phase}" 2>/dev/null) gpu-node=$(kubectl get nodes -l cloud.google.com/gke-nodepool=gpu-pool --no-headers 2>/dev/null | awk "{print \$1\":\"\$2}" | paste -sd,) pods=$(kubectl -n team-demo get pods --no-headers 2>/dev/null | awk "{print \$1\":\"\$3\":\"\$4}" | paste -sd" ")"; sleep 15; done; echo "$(date -u +%T) FLEET READY"; P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); kubectl -n team-demo exec $P -- vllm bench serve --base-url http://127.0.0.1:8000 --model Qwen/Qwen2.5-7B-Instruct --tokenizer Qwen/Qwen2.5-7B-Instruct --dataset-name random --random-input-len 40 --random-output-len 32 --ignore-eos --num-prompts 1 --max-concurrency 1 --seed 1 --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,95,99 --save-result --result-dir /tmp/a032 --result-filename first.json; echo "$(date -u +%T) FIRST-DONE"' > ~/a032/gpu.log 2>&1 & until grep -q FIRST-DONE ~/a032/gpu.log 2>/dev/null; do tail -1 ~/a032/gpu.log; sleep 20; done; grep -E "FLEET READY|TTFT|FIRST-DONE" ~/a032/gpu.log
 
-H0 as soon as the vLLM container runs (driver and CUDA seen from the Pod):
+If the SSH session drops: reconnect and `tail -5 ~/a032/gpu.log`.
 
-    P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); kubectl -n team-demo exec $P -- nvidia-smi | tee ~/a032/h0-nvidia-smi.txt; kubectl get node -l cloud.google.com/gke-nodepool=gpu-pool -o yaml | grep -iE "driver|cuda|topology.kubernetes.io/zone" | tee ~/a032/h0-node.txt
+H0 (driver and CUDA seen from the Pod, and the node's annotation):
 
-## 4. First request after Ready (H4)
-
-Run **immediately** after `FLEET READY`:
-
-    P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); date -u +%T; kubectl -n team-demo exec $P -- vllm bench serve --base-url http://127.0.0.1:8000 --model Qwen/Qwen2.5-7B-Instruct --tokenizer Qwen/Qwen2.5-7B-Instruct --dataset-name random --random-input-len 40 --random-output-len 32 --ignore-eos --num-prompts 1 --max-concurrency 1 --seed 1 --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,95,99 --save-result --result-dir /tmp/a032 --result-filename first.json
+    P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); kubectl -n team-demo exec $P -- nvidia-smi | tee ~/a032/h0-nvidia-smi.txt | head -12; kubectl get node -l cloud.google.com/gke-nodepool=gpu-pool -o yaml | grep -iE "cuda.driver-version.full|gke-gpu-driver-version:|topology.kubernetes.io/zone" | tee ~/a032/h0-node.txt
 
 ## 5. C0 and the ladder (H5, H6)
 
-C0, 21 sequential requests, 40 in / 32 out (the B-010 shape):
+C0 (21 sequential requests, 40 in / 32 out, the B-010 shape), then the
+ladder (512 in / 128 out, 200 requests per rate, Poisson arrivals, rates 1,
+2, 4, 8), in one background job with a log; about 9 min (A-032: 14:10:51 to
+14:19:52):
 
-    P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); kubectl -n team-demo exec $P -- vllm bench serve --base-url http://127.0.0.1:8000 --model Qwen/Qwen2.5-7B-Instruct --tokenizer Qwen/Qwen2.5-7B-Instruct --dataset-name random --random-input-len 40 --random-output-len 32 --ignore-eos --num-prompts 21 --max-concurrency 1 --seed 2 --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,95,99 --save-result --result-dir /tmp/a032 --result-filename c0.json
-
-The ladder, 512 in / 128 out, 200 requests per rate, Poisson arrivals, in
-this order (about 10 min in total; `vllm bench` prints its own progress):
-
-    P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); for r in 1 2 4 8; do echo "$(date -u +%T) rate $r"; kubectl -n team-demo exec $P -- vllm bench serve --base-url http://127.0.0.1:8000 --model Qwen/Qwen2.5-7B-Instruct --tokenizer Qwen/Qwen2.5-7B-Instruct --dataset-name random --random-input-len 512 --random-output-len 128 --ignore-eos --num-prompts 200 --request-rate $r --seed 3 --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,95,99 --save-result --result-dir /tmp/a032 --result-filename r$r.json; done; date -u +%T
+    P=$(kubectl -n team-demo get pod -l inference.michelecampi.dev/fleet=qwen-7b-fleet -o name | head -1); B="kubectl -n team-demo exec $P -- vllm bench serve --base-url http://127.0.0.1:8000 --model Qwen/Qwen2.5-7B-Instruct --tokenizer Qwen/Qwen2.5-7B-Instruct --dataset-name random --ignore-eos --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,95,99 --save-result --result-dir /tmp/a032"; nohup bash -c "date -u +%T; $B --random-input-len 40 --random-output-len 32 --num-prompts 21 --max-concurrency 1 --seed 2 --result-filename c0.json; for r in 1 2 4 8; do date -u +%T; echo RATE \$r; $B --random-input-len 512 --random-output-len 128 --num-prompts 200 --request-rate \$r --seed 3 --result-filename r\$r.json; done; date -u +%T; echo BENCH-DONE" > ~/a032/bench.log 2>&1 & until grep -q BENCH-DONE ~/a032/bench.log 2>/dev/null; do echo "$(date -u +%T) $(grep -cE '^RATE' ~/a032/bench.log) rates started, $(grep -c 'Serving Benchmark Result' ~/a032/bench.log) runs done"; sleep 20; done; grep -E "RATE|Successful|Failed|Output token throughput|Median TTFT|P95 TTFT|Mean TPOT|P95 TPOT" ~/a032/bench.log
 
 Copy the results out, then the verdicts (prices from section 0: GPU node =
 L4 + 4 G2 cores + 16 GiB G2 RAM per hour; cluster = regional fee + 2 E2
@@ -204,7 +202,7 @@ gives this line with the numbers filled in.)
 Targeted destroy from optim-dev (README, "stop the meter"); apply only a plan
 that deletes exactly 8:
 
-    cd ~/gke-llm-inference-platform/terraform && export TF_VAR_authorized_networks="[{cidr_block=\"$(curl -s https://ifconfig.me)/32\",display_name=\"optim-dev\"}]" && terraform init -input=false -lockfile=readonly >/dev/null && terraform plan -destroy -target=module.gke_gpu -target=google_compute_subnetwork.subnet -target=google_compute_network.vpc -out=destroy.tfplan | tail -3
+    cd ~/gke-llm-inference-platform/terraform && export TF_VAR_authorized_networks="[{cidr_block=\"$(curl -4 -s https://ifconfig.me)/32\",display_name=\"optim-dev\"}]" && terraform init -input=false -lockfile=readonly >/dev/null && terraform plan -destroy -target=module.gke_gpu -target=google_compute_subnetwork.subnet -target=google_compute_network.vpc -out=destroy.tfplan >/dev/null && terraform show -json destroy.tfplan | jq -r '[.resource_changes[] | select(.change.actions == ["delete"]) | .address] | length, .[]'
 
     rm -f ~/a032/destroy.log; (if test "$(terraform show -json destroy.tfplan | jq '[.resource_changes[] | select(.change.actions == ["delete"])] | length')" = 8; then terraform apply -no-color destroy.tfplan; echo "EXIT $?"; else echo "the plan does not delete exactly 8: NOT applied"; echo "EXIT 9"; fi) > ~/a032/destroy.log 2>&1 & until grep -q '^EXIT' ~/a032/destroy.log 2>/dev/null; do echo "$(date -u +%T) $(grep -c 'Destruction complete' ~/a032/destroy.log 2>/dev/null) destroyed"; sleep 20; done; tail -4 ~/a032/destroy.log
 
@@ -213,6 +211,10 @@ that deletes exactly 8:
 All three lists empty: **TEARDOWN CLEAN**. Then `rm terraform/destroy.tfplan`.
 
 ## 8. After
+
+A-032 ran on 2026-12-07: [evidence](../evidence/live-a032-2026-12-07.md).
+The fixes of its findings 2-4 are in the commands above.
+
 
 - Real cost from the billing export the day after (finops/showback.sql),
   into the BUDGET row B-011.
