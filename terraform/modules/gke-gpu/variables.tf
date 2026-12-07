@@ -47,10 +47,21 @@ variable "gpu_count" {
   default     = 1
 }
 
+# LATEST, not DEFAULT: vLLM images from v0.33.0 are CUDA 13.0 only and need
+# an NVIDIA driver >= 580.65.06. On Container-Optimized OS the DEFAULT driver
+# for NVIDIA_L4 is the R535 branch (535.288.01 in the COS GPU driver table
+# read on 2026-12-07), LATEST is R580 (580.126.09). The image disables CUDA
+# forward compatibility (VLLM_ENABLE_CUDA_COMPATIBILITY=0), so on R535 the
+# engine would not start. ci/validate.sh fails if this default moves.
 variable "gpu_driver_version" {
-  description = "GKE-managed driver version: DEFAULT, LATEST, INSTALLATION_DISABLED"
+  description = "GKE-managed driver version: DEFAULT, LATEST, INSTALLATION_DISABLED. LATEST is the R580 branch that CUDA 13 images need."
   type        = string
-  default     = "DEFAULT"
+  default     = "LATEST"
+
+  validation {
+    condition     = contains(["DEFAULT", "LATEST", "INSTALLATION_DISABLED"], var.gpu_driver_version)
+    error_message = "gpu_driver_version must be DEFAULT, LATEST or INSTALLATION_DISABLED."
+  }
 }
 
 variable "min_gpu_nodes" {
