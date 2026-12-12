@@ -1,6 +1,6 @@
 # gke-llm-inference-platform
 
-[![ci](https://github.com/MicheleCampi/gke-llm-inference-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/MicheleCampi/gke-llm-inference-platform/actions/workflows/ci.yml)
+[![ci](https://github.com/MicheleCampi/gke-llm-inference-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/MicheleCampi/gke-llm-inference-platform/actions/workflows/ci.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/MicheleCampi/gke-llm-inference-platform/badge)](https://scorecard.dev/viewer/?uri=github.com/MicheleCampi/gke-llm-inference-platform)
 
 Terraform-to-GitOps LLM inference platform on GKE: a regional cluster with a
 scale-to-zero L4 GPU pool, and an ArgoCD app-of-apps that deploys
