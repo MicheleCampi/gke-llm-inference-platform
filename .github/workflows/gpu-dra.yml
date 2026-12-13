@@ -62,7 +62,7 @@ jobs:
             --namespace dra-example-driver --create-namespace \
             --set image.repository="$DRA_DRIVER_REPOSITORY" --set image.tag="$DRA_DRIVER_TAG" \
             --set kubeletPlugin.numDevices=2 --wait --timeout 5m
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             n=$(kubectl get resourceslices -o jsonpath='{range .items[?(@.spec.driver=="gpu.example.com")]}{.spec.devices[*].name}{" "}{end}' | wc -w)
             echo "resourceslice devices: $n"; [ "$n" -ge 2 ] && break; sleep 5
           done
