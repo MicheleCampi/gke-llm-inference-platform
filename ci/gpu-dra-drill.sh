@@ -29,7 +29,7 @@ images = sorted({c["image"] for d in docs for c in (d.get("spec", {}).get("templ
 text = open(sys.argv[1]).read()
 print("chart images:", images)
 checks = {
-    "image is the pinned tag": any(i.split("@")[0] == sys.argv[2] for i in images),
+    "image is the pinned tag and digest": any(i.split("@")[0] == sys.argv[2] and "@sha256:" in i for i in images),
     "health-check gate on": "NVMLDeviceHealthCheck=true" in text,
     "driver root /home/kubernetes/bin/nvidia": "/home/kubernetes/bin/nvidia" in text,
     "tolerates nvidia.com/gpu": "nvidia.com/gpu" in text,

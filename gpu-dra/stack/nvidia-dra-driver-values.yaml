@@ -17,3 +17,6 @@ kubeletPlugin:
 featureGates:
   # Taints a device NoSchedule on a fatal Xid or a lost GPU (never NoExecute).
   NVMLDeviceHealthCheck: true
+image:
+  # Tag and digest (read by the drill, ci/gpu-dra.env).
+  tag: v25.12.0@sha256:10d979b1cd3cef492055021a153321fd5636a71771593d96a36a793753911b70
