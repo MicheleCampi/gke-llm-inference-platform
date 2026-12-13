@@ -55,3 +55,15 @@ jobs:
             tail -n 60 plan.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: session plans (terraform/sessions/*.tfvars; a DRA pool must be fixed)
+        run: |
+          set -o pipefail
+          export PATH="$PWD/.ci-bin:$PATH"
+          rc=0
+          for f in terraform/sessions/*.tfvars; do
+            n=$(basename "$f")
+            terraform -chdir=terraform plan -input=false -lock=false -no-color -var-file="sessions/$n" -out="$RUNNER_TEMP/$n.tfplan" > "$RUNNER_TEMP/$n.txt" || { tail -n 30 "$RUNNER_TEMP/$n.txt"; rc=1; continue; }
+            grep -E '^Plan:' "$RUNNER_TEMP/$n.txt"
+            terraform -chdir=terraform show -json "$RUNNER_TEMP/$n.tfplan" | python3 ci/session-plan-check.py "$f" || rc=1
+          done
+          exit $rc
