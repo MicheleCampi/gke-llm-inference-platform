@@ -12,7 +12,7 @@ on:
       session:
         description: "Session variables from terraform/sessions/<name>.tfvars (none = the defaults)"
         type: choice
-        options: [none, a033]
+        options: [none, a033, a033-1gpu]
         default: none
 
 permissions:

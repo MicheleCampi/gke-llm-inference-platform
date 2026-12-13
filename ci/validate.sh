@@ -60,6 +60,7 @@ check tf-gpu-driver-latest drv_latest terraform/modules/gke-gpu/variables.tf
 check tf-gpu-dra-off-module dra_off terraform/modules/gke-gpu/variables.tf
 check tf-gpu-dra-off-root dra_off terraform/variables.tf
 check tf-session-a033 grep -qx 'gpu_dra            = true' terraform/sessions/a033.tfvars
+check tf-session-a033-1gpu sh -c "grep -qx 'gpu_dra            = true' terraform/sessions/a033-1gpu.tfvars && grep -qx 'max_gpu_nodes      = 1' terraform/sessions/a033-1gpu.tfvars"
 same tf-gpu-driver-not-overridden "$(grep -c gpu_driver_version terraform/main.tf || true)" 0
 check bootstrap-init     terraform -chdir=bootstrap/ci-identity init -backend=false -lockfile=readonly -input=false -no-color
 check bootstrap-validate terraform -chdir=bootstrap/ci-identity validate -no-color

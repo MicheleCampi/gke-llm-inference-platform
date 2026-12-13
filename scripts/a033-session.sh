@@ -18,8 +18,15 @@
 #       within 60 s of the replacement's eviction
 #   H7  rules deleted and both injections reset to 0: Ready and 200
 #       within 600 s
+# GPU_NODES=1 (the one-GPU variant, terraform/sessions/a033-1gpu.tfvars;
+# Google refused a second L4): H4 and H5 are not run, since there is no
+# other GPU; H6 is read right after H3's eviction (the replacement cannot
+# be placed on the tainted, only device), and H7 resets the one injection.
+# The probe's failed seconds from the injection to the repair are reported.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+GPU_NODES=${GPU_NODES:-2}
+case $GPU_NODES in 1|2) ;; *) echo "GPU_NODES must be 1 or 2"; exit 1;; esac
 k() { kubectl --request-timeout=30s "$@"; }
 NS=a033
 SVC=qwen
@@ -92,6 +99,12 @@ xid_seen() { # node uuid -> the exporter's last Xid for that GPU
 import re, sys, urllib.request
 for l in urllib.request.urlopen("http://%s:9400/metrics" % sys.argv[1], timeout=5).read().decode().splitlines():
     if re.match(r"DCGM_FI_DEV_XID_ERRORS?\{", l) and ("UUID=\"%s\"" % sys.argv[2]) in l: print(int(float(l.split()[-1])))' "$ip" "$2" 2>/dev/null | head -1; }
+unplaceable() { # seconds since $1 until Ready=False with the scheduler's reason, or -1
+  local t0=$SECONDS
+  while [ $((SECONDS - t0)) -lt 120 ]; do
+    msg=$(message) rc=$(ready_cond); echo "  $((SECONDS - t0)) s Ready=${rc:-none} message=${msg:0:160}" >&2
+    if [ "$rc" = False ] && [[ $msg == *"pods unschedulable:"* ]]; then echo $((SECONDS - t0)); return 0; fi; sleep 5
+  done; echo -1; }
 rule_for() { k get devicetaintrules -o jsonpath='{range .items[*]}{.spec.deviceSelector.driver}/{.spec.deviceSelector.pool}/{.spec.deviceSelector.device} {.spec.taint.effect}{"\n"}{end}' | awk -v d="$1" '$1==d{print $2}'; }
 
 echo "== H1: the model serves from a DRA claim on a real GPU"
@@ -114,11 +127,18 @@ while [ $((SECONDS - t_inj)) -lt 120 ]; do
   [ "$seen_s" -ge 0 ] && [ "$rule_s" -ge 0 ] && [ "$evict_s" -ge 0 ] && break
   sleep 1
 done
+h2=false; [ "$seen_s" -ge 0 ] && [ "$seen_s" -le 30 ] && h2=true
+h3=false; [ "$rule_s" -ge 0 ] && [ "$rule_eff" = NoExecute ] && [ $((rule_s - seen_s)) -le 30 ] && [ "$evict_s" -ge 0 ] && [ "$evict_s" -le 60 ] && h3=true
+msg="" rc="" dev2="" node2="" recover_s=-1 h4=false
+if [ "$GPU_NODES" = 1 ]; then
+echo "== H6 (one GPU): the replacement has no healthy device"
+says_s=$(unplaceable)
+h6=false; [ "$evict_s" -ge 0 ] && [ "$says_s" -ge 0 ] && [ "$says_s" -le 60 ] && h6=true
+msg=$(message)
+else
 h4_ready=$(wait_ready 600); recover_s=-1; [ "$h4_ready" -ge 0 ] && recover_s=$((SECONDS - t_inj))
 pod2=$(pod_name); dev2=$(device_of "$pod2"); uuid2=$(uuid_of "$dev2"); node2=$(node_of "$pod2")
 echo "replacement $pod2 on $dev2 ($node2), Ready+200 ${recover_s} s after the injection"
-h2=false; [ "$seen_s" -ge 0 ] && [ "$seen_s" -le 30 ] && h2=true
-h3=false; [ "$rule_s" -ge 0 ] && [ "$rule_eff" = NoExecute ] && [ $((rule_s - seen_s)) -le 30 ] && [ "$evict_s" -ge 0 ] && [ "$evict_s" -le 60 ] && h3=true
 h4=false; [ "$recover_s" -ge 0 ] && [ "$recover_s" -le 600 ] && [ -n "$dev2" ] && [ "$dev2" != "$dev1" ] && h4=true
 
 echo "== H6: Xid 79 on the second GPU $uuid2 ($node2)"
@@ -127,30 +147,29 @@ t6=$SECONDS gone6_s=-1
 while [ $((SECONDS - t6)) -lt 300 ]; do
   if [ -n "$(k get pod -n "$NS" "$pod2" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null || echo gone)" ]; then gone6_s=$((SECONDS - t6)); break; fi; sleep 2
 done
-t_ev6=$SECONDS says_s=-1 msg="" rc=""
-while [ $((SECONDS - t_ev6)) -lt 120 ]; do
-  msg=$(message) rc=$(ready_cond); echo "  $((SECONDS - t_ev6)) s Ready=${rc:-none} message=${msg:0:160}"
-  if [ "$rc" = False ] && [[ $msg == *"pods unschedulable:"* ]]; then says_s=$((SECONDS - t_ev6)); break; fi; sleep 5
-done
+says_s=$(unplaceable)
 h6=false; [ "$gone6_s" -ge 0 ] && [ "$says_s" -ge 0 ] && [ "$says_s" -le 60 ] && h6=true
+msg=$(message)
+fi
 
 echo "== H7: repair (human): rules deleted, injections reset"
 t7=$SECONDS
-inject "$node1" 0; inject "$node2" 0
+inject "$node1" 0; [ -z "$node2" ] || inject "$node2" 0
 k delete devicetaintrules -l app.kubernetes.io/managed-by=gpu-fault-remediator
 h7_ready=$(wait_ready 600); repair_s=-1; [ "$h7_ready" -ge 0 ] && repair_s=$((SECONDS - t7))
 h7=false; [ "$repair_s" -ge 0 ] && [ "$repair_s" -le 600 ] && h7=true
+t_end_epoch=$(date +%s)
 
 k logs -n "$NS" client > a033-probe.jsonl
 k -n gpu-dra logs deploy/gpu-fault-remediator > a033-remediator.jsonl
 python3 - a033-probe.jsonl "$t_inj_epoch" "$h1" "$h1_ready" "$dev1" "$uuid1" "$h2" "$seen_s" "$h3" "$rule_s" "$evict_s" \
-  "$h4" "$recover_s" "$dev2" "$h6" "$says_s" "$msg" "$h7" "$repair_s" <<'PY'
+  "$h4" "$recover_s" "$dev2" "$h6" "$says_s" "$msg" "$h7" "$repair_s" "$GPU_NODES" "$t_end_epoch" <<'PY'
 import json, sys
 (probe, t_inj, h1, h1_ready, dev1, uuid1, h2, seen_s, h3, rule_s, evict_s,
- h4, recover_s, dev2, h6, says_s, msg, h7, repair_s) = sys.argv[1:]
-t_inj = float(t_inj)
+ h4, recover_s, dev2, h6, says_s, msg, h7, repair_s, gpus, t_end) = sys.argv[1:]
+t_inj, one = float(t_inj), gpus == "1"
 rows = [json.loads(l) for l in open(probe) if l.startswith("{")]
-after = [r for r in rows if t_inj <= r["t"] <= t_inj + float(recover_s if int(recover_s) >= 0 else 600)]
+after = [r for r in rows if t_inj <= r["t"] <= (float(t_end) if one else t_inj + float(recover_s if int(recover_s) >= 0 else 600))]
 failed = [r for r in after if r["code"] != 200]
 before = [r for r in rows if r["t"] < t_inj]
 first_fail = min((r["t"] for r in failed), default=None)
@@ -165,12 +184,17 @@ res = {"h1": h1 == "true", "h1_ready_s": int(h1_ready), "device_1": dev1, "uuid_
        "h4": h4 == "true", "recover_s": int(recover_s), "device_2": dev2,
        "h5": h5, "failed_s": len(failed), "budget_s": 36, "outage_window_s": round(last_fail - first_fail + 1, 1) if failed else 0,
        "h6": h6 == "true", "says_s": int(says_s), "message": msg[:300], "h7": h7 == "true", "repair_s": int(repair_s),
-       "probe_requests": len(rows)}
+       "probe_requests": len(rows), "gpu_nodes": int(gpus)}
+if one:  # no other GPU: H4/H5 not run; failed_s spans injection to repair
+    res["h4"] = res["h5"] = None
 print(json.dumps(res))
 names = {"h1": "served from a DRA claim on a real GPU", "h2": "injected Xid read by DCGM <= 30 s",
          "h3": "remediator NoExecute rule <= 30 s, eviction <= 60 s, no human", "h4": "replacement on the other GPU, 200 <= 600 s",
          "h5": "outage in one window, failed seconds vs 36 s budget reported", "h6": "no healthy GPU: Ready=False with the reason <= 60 s",
          "h7": "repair: 200 <= 600 s"}
+if one:
+    names = {k: v for k, v in names.items() if k not in ("h4", "h5")}
+    names["h6"] = "only GPU tainted: Ready=False with the reason <= 60 s"
 for k, v in names.items():
     print("%s %s: %s" % (k.upper(), v, "holds" if res[k] else "refuted"))
 sys.exit(0 if all(res[k] for k in names) else 1)

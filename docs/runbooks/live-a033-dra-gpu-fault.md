@@ -15,6 +15,30 @@ driver (`gpu.nvidia.com`), NVIDIA's telemetry (DCGM), the fault raised by
 an automatic rule instead of by hand, two nodes, and the cold start of a
 model on a real GPU.
 
+## One GPU (2026-12-13)
+
+Preflight on 2026-12-13 read `NVIDIA_L4_GPUS` 1 in us-central1 and
+`GPUS_ALL_REGIONS` 1; the request to raise the regional quota to 2 was
+denied by Google within a minute. Michele chose to run the session the same
+day on **one L4** (decision card, 13/12 10:51Z) instead of postponing it:
+
+- Terraform: `terraform/sessions/a033-1gpu.tfvars` (the same pool, one
+  node), apply input `session=a033-1gpu`.
+- Scripts: `GPU_NODES=1` for `a033-stack.sh` (H0 reads one node and one
+  device) and `a033-session.sh`.
+- Hypotheses: H0-H3 and H7 unchanged. **H4 and H5 are not run**: there is
+  no other GPU to move to (the move to a second device is the kind
+  evidence, `dra-2026-12-13.md`, H2 there). **H6** is read right after
+  H3's eviction: with the only device tainted, the replacement cannot be
+  placed, so Ready=False with `pods unschedulable:` within 60 s. The probe's
+  failed seconds from the injection to the repair are reported, not judged.
+- Cost: one GPU node instead of two, inside B-012 (cap 3.00 EUR, 2 h).
+
+What this session still shows that kind cannot: the GKE-disabled driver
+replaced by Google's COS installer, NVIDIA's DRA driver publishing a real L4
+with its UUID, a claim served by vLLM on it, an Xid read by DCGM, and the
+remediator's rule evicting the model with no human.
+
 ## Scope
 
 In:
@@ -164,6 +188,9 @@ L4, `INSTALLATION_DISABLED`, the two labels, no taint, no flex-start):
 
     gh api -X POST repos/MicheleCampi/gke-llm-inference-platform/actions/workflows/apply.yml/dispatches -f ref=main -f "inputs[session]=a033" && sleep 8 && gh api "repos/MicheleCampi/gke-llm-inference-platform/actions/workflows/apply.yml/runs?per_page=1" --jq '.workflow_runs[0] | "\(.id) \(.status) \(.created_at)"'
 
+One GPU: the same line with `inputs[session]=a033-1gpu`; the `gpu-pool`
+then has 1 node.
+
 Approve plan, read it, approve apply (T0: tell the thread, it sets the
 reminders T0+1h15, +1h30, +1h45), wait: the A-032 lines, unchanged.
 
@@ -172,6 +199,9 @@ reminders T0+1h15, +1h30, +1h45), wait: the A-032 lines, unchanged.
     gcloud container clusters get-credentials capstone-inference --region us-central1 --project rosy-precinct-477218-u8 && mkdir -p ~/a033
 
     rm -f ~/a033/stack.log; nohup bash scripts/a033-stack.sh > ~/a033/stack.log 2>&1 & until grep -qE '^H0 |TIMEOUT|Error' ~/a033/stack.log 2>/dev/null; do tail -1 ~/a033/stack.log; sleep 20; done; tail -4 ~/a033/stack.log
+
+One GPU: `GPU_NODES=1 nohup bash scripts/a033-stack.sh ...` (same line,
+`GPU_NODES=1` in front of `nohup`).
 
 H0 refuted: diagnosis 15 min at most, then teardown (section 7).
 
@@ -182,6 +212,10 @@ injection, repair); one line every 20 s here; if SSH drops, reconnect and
 `tail -5 ~/a033/session.log`:
 
     rm -f ~/a033/session.log; nohup bash scripts/a033-session.sh > ~/a033/session.log 2>&1 & until grep -q '^H7 \|H1 refuted' ~/a033/session.log 2>/dev/null; do tail -1 ~/a033/session.log; sleep 20; done; grep -E '^\{|^H[1-7] ' ~/a033/session.log
+
+One GPU: `GPU_NODES=1` in front of `nohup` (about 20 min: no second
+injection; the replacement waits for the old pod's 110 s drain to release
+the device before the repair can serve).
 
 Collect before the teardown:
 
