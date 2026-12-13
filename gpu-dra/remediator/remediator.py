@@ -3,7 +3,8 @@
 
 Every PERIOD seconds it reads the Prometheus text of every dcgm-exporter pod
 (label selector EXPORTER_SELECTOR in EXPORTER_NAMESPACE, port EXPORTER_PORT).
-A GPU whose DCGM_FI_DEV_XID_ERRORS value is a fatal Xid (FATAL_XIDS) is
+A GPU whose last-Xid gauge (DCGM field 230, DCGM_FI_DEV_XID_ERRORS; dcgm-exporter
+4.9.0 exports it as DCGM_FI_DEV_XID_ERROR, etc/default-counters.csv) is a fatal Xid (FATAL_XIDS) is
 matched by UUID to the device that advertises it in a ResourceSlice, and a
 DeviceTaintRule (resource.k8s.io/v1) with effect NoExecute is created for that
 device: the pods that hold it are evicted, the scheduler gives their
@@ -31,7 +32,7 @@ MANAGED_BY = "gpu-fault-remediator"
 # uncontained ECC, 119/120 GSP errors.
 DEFAULT_FATAL = "48,63,64,74,79,92,94,95,119,120"
 
-METRIC = re.compile(r'^DCGM_FI_DEV_XID_ERRORS\{(?P<labels>[^}]*)\}\s+(?P<value>[-+0-9.eE]+)')
+METRIC = re.compile(r'^DCGM_FI_DEV_XID_ERRORS?\{(?P<labels>[^}]*)\}\s+(?P<value>[-+0-9.eE]+)')
 LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 

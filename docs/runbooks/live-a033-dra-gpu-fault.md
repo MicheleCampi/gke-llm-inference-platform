@@ -60,15 +60,24 @@ autoscaler with DRA; MIG, time-slicing, MPS.
 
 - F1, versions: GKE DRA needs Standard >= 1.35 (docs, 2026-10 copy);
   DeviceTaintRule `v1` needs 1.37, so RAPID. The module defaults to REGULAR.
-- F2, chart naming: GKE's page installs `nvidia/nvidia-dra-driver-gpu`
-  25.8.0; the project now ships as `kubernetes-sigs/dra-driver-nvidia-gpu`
-  (chart `dra-driver-nvidia-gpu`, 0.5.1 on NGC). Pick one, pin version and
-  image digests, render it in CI with the GKE values.
-- F3, injection: `dcgmi test --inject` needs a standalone `nv-hostengine`
-  (the exporter's embedded engine has no socket). The exporter then runs in
-  remote mode against it. To verify on the image before the session: the
-  command exists, the field for Xid (`DCGM_FI_DEV_XID_ERRORS`, id 230) is
-  injectable, the exporter exports it.
+- F2, chart: GKE's page installs `nvidia/nvidia-dra-driver-gpu` 25.8.0 from
+  NGC (helm.ngc.nvidia.com). The project lives in
+  `kubernetes-sigs/dra-driver-nvidia-gpu`; latest tag **v25.12.0** (commit
+  `0882da87`), chart `deployments/helm/nvidia-dra-driver-gpu` 25.12.0, image
+  `nvcr.io/nvidia/k8s-dra-driver-gpu` (digest read in the drill), gate
+  `NVMLDeviceHealthCheck` in `featureGates`. Full GPUs carry a `uuid`
+  attribute (`cmd/gpu-kubelet-plugin/partitions.go`): the remediator's
+  match key exists.
+- F3, injection and the metric name, read in dcgm-exporter 4.9.0 (commit
+  `4e663a52`): its own host tests inject with `dcgmi test --inject --gpuid
+  N -f 230 -v <xid>` against a separate host engine and expect
+  "Successfully injected"; the exporter publishes field 230 as
+  **`DCGM_FI_DEV_XID_ERROR`** (singular, `etc/default-counters.csv`), not
+  the field's name `DCGM_FI_DEV_XID_ERRORS`. The remediator reads both
+  (unit test). The COS driver installer at
+  `GoogleCloudPlatform/container-engine-accelerators@1dac9a19`
+  (`nvidia-driver-installer/cos/daemonset-preloaded-latest.yaml`, `--version=latest`)
+  targets GPU nodes without `cloud.google.com/gke-gpu-driver-version`.
 - F4, the 110 s drain: a pod evicted by a device taint drains through the
   preStop meant for rollouts and spot reclaims (kind finding). With an
   injected Xid the GPU still works, so the old pod keeps answering during
@@ -83,7 +92,7 @@ the session; they do not move after it.
 |---|---|---|---|
 | H0 | The GPU stack comes up without the GKE-managed driver | both GPU nodes Ready; driver >= 580.65.06 in `nvidia-smi` from the installer; `kubectl get resourceslices` shows 2 devices, driver `gpu.nvidia.com`, one per node; no `nvidia.com/gpu` in node allocatable | anything missing 30 min after the GPU nodes are Ready: teardown |
 | H1 | The model serves from a DRA claim on a real GPU | VllmService Ready, its pod's claim allocated a `gpu.nvidia.com` device, `nvidia-smi` in the pod shows exactly 1 GPU (the allocated UUID), first request after Ready 200 | not Ready 20 min after H0, after 10 min of diagnosis: teardown |
-| H2 | The fault is seen in telemetry | after the Xid 79 injection on the serving GPU, the exporter's `DCGM_FI_DEV_XID_ERRORS` for that GPU reads 79 within 30 s | not within 30 s |
+| H2 | The fault is seen in telemetry | after the Xid 79 injection on the serving GPU, the exporter's `DCGM_FI_DEV_XID_ERROR` for that GPU reads 79 within 30 s | not within 30 s |
 | H3 | The platform acts on it by itself | the remediator writes the `NoExecute` DeviceTaintRule for that GPU's device within 30 s of H2's reading, and the pod's eviction is requested within 60 s of the injection, with no human command | no rule, a rule on another device, or no eviction within 60 s |
 | H4 | Recovery on the healthy GPU | the replacement is allocated the other node's GPU, never the faulty one, and the service is Ready and answers 200 within 600 s of the injection | not within 600 s, or allocated the faulty GPU |
 | H5 | The outage is what the design says | probe failures happen only between the old pod leaving the endpoints and the replacement Ready; total failed seconds reported against a 99.0 % 1-hour error budget (36 s) | failures outside that window (the outage is then not explained) |

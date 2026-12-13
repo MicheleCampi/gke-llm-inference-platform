@@ -2,7 +2,8 @@
 # gpu-fault-remediator on kind, before live A-033 (cost 0). On the current
 # kube context: Kubernetes 1.37 with the DRA example driver advertising two
 # simulated GPUs (gpu.example.com) on one node. A fake dcgm-exporter
-# (label app=dcgm-exporter in gpu-dra) serves DCGM_FI_DEV_XID_ERRORS for the
+# (label app=dcgm-exporter in gpu-dra) serves DCGM_FI_DEV_XID_ERROR (the name
+# dcgm-exporter 4.9.0 gives DCGM field 230) for the
 # two device UUIDs and takes injections over HTTP; a workload Deployment
 # holds one device through a ResourceClaimTemplate.
 #   K1  a fatal Xid (79) on the workload's GPU: the remediator creates a
@@ -33,7 +34,7 @@ import http.server, os, urllib.parse
 xid = {u: 0 for u in os.environ["UUIDS"].split()}
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = "".join("DCGM_FI_DEV_XID_ERRORS{gpu=\"%d\",UUID=\"%s\"} %d\n" % (i, u, v) for i, (u, v) in enumerate(xid.items())).encode()
+        body = "".join("DCGM_FI_DEV_XID_ERROR{gpu=\"%d\",UUID=\"%s\"} %d\n" % (i, u, v) for i, (u, v) in enumerate(xid.items())).encode()
         self.send_response(200); self.send_header("Content-Type", "text/plain"); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

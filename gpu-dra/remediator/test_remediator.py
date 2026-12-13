@@ -7,10 +7,10 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(__file__))
 import remediator as r  # noqa: E402
 
-METRICS = """# HELP DCGM_FI_DEV_XID_ERRORS Value of the last XID error encountered.
-# TYPE DCGM_FI_DEV_XID_ERRORS gauge
-DCGM_FI_DEV_XID_ERRORS{gpu="0",UUID="GPU-aaaa-1111",pci_bus_id="00000000:00:04.0",device="nvidia0",modelName="NVIDIA L4",Hostname="n1"} 79
-DCGM_FI_DEV_XID_ERRORS{gpu="1",UUID="GPU-bbbb-2222",device="nvidia1",modelName="NVIDIA L4",Hostname="n1"} 0
+METRICS = """# HELP DCGM_FI_DEV_XID_ERROR Value of the last XID error encountered.
+# TYPE DCGM_FI_DEV_XID_ERROR gauge
+DCGM_FI_DEV_XID_ERROR{gpu="0",UUID="GPU-aaaa-1111",pci_bus_id="00000000:00:04.0",device="nvidia0",modelName="NVIDIA L4",Hostname="n1"} 79
+DCGM_FI_DEV_XID_ERROR{gpu="1",UUID="GPU-bbbb-2222",device="nvidia1",modelName="NVIDIA L4",Hostname="n1"} 0
 DCGM_FI_DEV_GPU_TEMP{gpu="0",UUID="GPU-aaaa-1111"} 41
 """
 
@@ -55,6 +55,12 @@ class Remediator(unittest.TestCase):
         finally:
             r.scrape = orig
         return api, done, made, logs
+
+    def test_both_names_of_the_xid_field_are_read(self):
+        # dcgm-exporter 4.9.0 names field 230 DCGM_FI_DEV_XID_ERROR; the DCGM
+        # field itself is DCGM_FI_DEV_XID_ERRORS. A similar name is not read.
+        self.assertEqual(r.parse_xids('DCGM_FI_DEV_XID_ERRORS{UUID="GPU-x"} 79'), {"GPU-x": 79})
+        self.assertEqual(r.parse_xids('DCGM_EXP_XID_ERRORS_COUNT{UUID="GPU-x",xid="79"} 1'), {})
 
     def test_only_non_zero_xids_are_read(self):
         self.assertEqual(r.parse_xids(METRICS), {"GPU-aaaa-1111": 79})
