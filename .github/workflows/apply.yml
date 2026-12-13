@@ -8,6 +8,12 @@ name: apply
 # run creates the GPU cluster and validates the apply role set.
 on:
   workflow_dispatch:
+    inputs:
+      session:
+        description: "Session variables from terraform/sessions/<name>.tfvars (none = the defaults)"
+        type: choice
+        options: [none, a033]
+        default: none
 
 permissions:
   contents: read
@@ -46,12 +52,15 @@ jobs:
       - name: terraform plan -out
         env:
           AUTHORIZED_NETWORKS: ${{ secrets.AUTHORIZED_NETWORKS }}
+          SESSION: ${{ inputs.session }}
         run: |
           set -o pipefail
           if [ -n "$AUTHORIZED_NETWORKS" ]; then export TF_VAR_authorized_networks="$AUTHORIZED_NETWORKS"; fi
           export PATH="$PWD/.ci-bin:$PATH"
+          vars=()
+          if [ "${SESSION:-none}" != none ]; then vars=(-var-file="sessions/$SESSION.tfvars"); echo "session variables: terraform/sessions/$SESSION.tfvars"; cat "terraform/sessions/$SESSION.tfvars"; fi
           terraform -chdir=terraform init -input=false -lockfile=readonly -no-color
-          terraform -chdir=terraform plan -input=false -lock=false -no-color -out=tfplan | tee plan.txt
+          terraform -chdir=terraform plan -input=false -lock=false -no-color "${vars[@]}" -out=tfplan | tee plan.txt
           { echo "### plan to approve"; echo '```'; tail -n 60 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

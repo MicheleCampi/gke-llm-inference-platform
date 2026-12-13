@@ -43,6 +43,11 @@ drv_latest() { # variables.tf -> fails unless gpu_driver_version defaults to LAT
     || { echo "gpu_driver_version does not default to LATEST in $1"; return 1; }
 }
 
+dra_off() { # variables.tf -> fails unless gpu_dra defaults to false (the device-plugin pool stays the default)
+  awk '/^variable "gpu_dra" \{$/{v=1} v && /^  default     = false$/{ok=1} v && /^\}$/{v=0} END{exit !ok}' "$1" \
+    || { echo "gpu_dra does not default to false in $1"; return 1; }
+}
+
 echo "== live A-032 verdicts: the summarizer's own self-test"
 check ladder-summary-self-test python3 ci/ladder-summary.py --self-test
 
@@ -52,6 +57,9 @@ check tf-init     terraform -chdir=terraform init -backend=false -lockfile=reado
 check tf-validate terraform -chdir=terraform validate -no-color
 check tf-managed-prometheus-off gmp_off terraform/modules/gke-gpu/main.tf
 check tf-gpu-driver-latest drv_latest terraform/modules/gke-gpu/variables.tf
+check tf-gpu-dra-off-module dra_off terraform/modules/gke-gpu/variables.tf
+check tf-gpu-dra-off-root dra_off terraform/variables.tf
+check tf-session-a033 grep -qx 'gpu_dra            = true' terraform/sessions/a033.tfvars
 same tf-gpu-driver-not-overridden "$(grep -c gpu_driver_version terraform/main.tf || true)" 0
 check bootstrap-init     terraform -chdir=bootstrap/ci-identity init -backend=false -lockfile=readonly -input=false -no-color
 check bootstrap-validate terraform -chdir=bootstrap/ci-identity validate -no-color
@@ -192,6 +200,9 @@ sed 's/^      enabled = false$/      enabled = true/' terraform/modules/gke-gpu/
 expect_reject neg-managed-prometheus-on "managed_prometheus is not declared off" gmp_off "$W/neg-gmp-main.tf"
 sed 's/^  default     = "LATEST"$/  default     = "DEFAULT"/' terraform/modules/gke-gpu/variables.tf > "$W/neg-drv-variables.tf"
 expect_reject neg-gpu-driver-default "gpu_driver_version does not default to LATEST" drv_latest "$W/neg-drv-variables.tf"
+
+sed 's/^  default     = false$/  default     = true/' terraform/variables.tf > "$W/neg-dra-variables.tf"
+expect_reject neg-gpu-dra-default "gpu_dra does not default to false" dra_off "$W/neg-dra-variables.tf"
 
 echo; if [ "$fail" = 0 ]; then echo "RESULT: all checks passed"; else echo "RESULT: failed"; fi
 exit "$fail"

@@ -113,8 +113,12 @@ resource "google_container_node_pool" "gpu" {
     # instead of failing (all L4 zones of europe-west4 and europe-west1 were
     # exhausted on 2026-10-24). Same price as on-demand. max_run_duration
     # stops the GPU node after a fixed time, so a forgotten session ends.
-    flex_start       = var.gpu_flex_start
-    max_run_duration = var.gpu_max_run_duration
+    # DRA mode (live A-033): fixed on-demand nodes, no flex-start (it needs
+    # the autoscaler, which needs the DRA driver label set up too: out of
+    # scope) and so no max_run_duration either (documented with flex-start
+    # only); the session's clock and targeted destroy are the stop.
+    flex_start       = var.gpu_dra ? false : var.gpu_flex_start
+    max_run_duration = var.gpu_dra ? null : var.gpu_max_run_duration
 
     # Flex-start rejects reservations: without this block the API answered
     # "Flex start node pools don't support reservations" (2026-10-24).
@@ -127,7 +131,10 @@ resource "google_container_node_pool" "gpu" {
       count = var.gpu_count
 
       gpu_driver_installation_config {
-        gpu_driver_version = var.gpu_driver_version
+        # DRA mode: the driver comes from Google's installer DaemonSet and the
+        # NVIDIA DRA driver advertises the GPUs (GKE "Prepare GKE
+        # infrastructure for DRA workloads").
+        gpu_driver_version = var.gpu_dra ? "INSTALLATION_DISABLED" : var.gpu_driver_version
       }
     }
 
@@ -143,9 +150,12 @@ resource "google_container_node_pool" "gpu" {
       effect = "NO_SCHEDULE"
     }
 
-    labels = {
-      workload = "gpu-inference"
-    }
+    # DRA mode: no GKE device plugin (no nvidia.com/gpu in allocatable), and
+    # the NVIDIA DRA driver's kubelet plugin runs on the node.
+    labels = merge({ workload = "gpu-inference" }, var.gpu_dra ? {
+      "gke-no-default-nvidia-gpu-device-plugin" = "true"
+      "nvidia.com/gpu.present"                  = "true"
+    } : {})
 
     resource_labels = {
       pool = "gpu"
