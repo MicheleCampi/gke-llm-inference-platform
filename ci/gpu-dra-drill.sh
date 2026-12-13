@@ -4,8 +4,9 @@
 # values (image, health-check gate, driver root, tolerations), and the
 # images are pulled and their digests printed for pinning; the DCGM tools
 # the runbook uses (nv-hostengine, dcgmi test --inject) are looked for in
-# the exporter image and in the newest DCGM image. Prints what it finds;
-# fails on a source that does not resolve or a chart that renders wrong.
+# the exporter image and in the pinned DCGM image. Fails on a source that
+# does not resolve, a chart that renders wrong, a DCGM image that is not the
+# release the exporter is built for, or a digest that is not the pin (F10).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . ci/gpu-dra.env
@@ -45,12 +46,22 @@ echo "digest: $(digest "$NVIDIA_DRA_DRIVER_IMAGE")"
 echo "digest: $(digest "$DCGM_EXPORTER_IMAGE")"
 tools() { docker run --rm --entrypoint "" "$1" sh -c 'for b in nv-hostengine dcgmi dcgm-exporter; do printf "%s=%s " $b "$(command -v $b || echo none)"; done; echo' 2>/dev/null || echo "no shell in $1"; }
 echo "tools in $DCGM_EXPORTER_IMAGE: $(tools "$DCGM_EXPORTER_IMAGE")"
-tok=$(curl -fsS "https://nvcr.io/proxy_auth?scope=repository:nvidia/cloud-native/dcgm:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-dcgm_tag=$(curl -fsS -H "Authorization: Bearer $tok" https://nvcr.io/v2/nvidia/cloud-native/dcgm/tags/list | python3 -c '
-import json, re, sys
-t = [x for x in json.load(sys.stdin)["tags"] if re.fullmatch(r"4\.\d+\.\d+-\d+-ubuntu2[24]\.04", x)]
-print(sorted(t, key=lambda x: [int(n) for n in re.findall(r"\d+", x)])[-1])')
-img=nvcr.io/nvidia/cloud-native/dcgm:$dcgm_tag
-echo "digest: $(digest "$img")"
+# F10 (A-033 session 2): the host engine must be the DCGM release the
+# exporter is built for, and the DaemonSet must run exactly the pins.
+want=$(sed -n 's/^DCGM_VERSION=//p' "$W/dcgmx/hack/versions.env")
+tag=${DCGM_IMAGE##*:}
+fails=0
+pass() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+pass "DCGM image $tag is the exporter's DCGM $want" '[[ $tag == "$want"-* ]]'
+img=$DCGM_IMAGE
+got=$(digest "$img")
+echo "digest: $got"
+pass "DCGM image digest is the pinned $DCGM_DIGEST" '[ "${got#*@}" = "$DCGM_DIGEST" ]'
+got=$(docker image inspect "$DCGM_EXPORTER_IMAGE" --format '{{index .RepoDigests 0}}')
+pass "exporter image digest is the pinned $DCGM_EXPORTER_DIGEST" '[ "${got#*@}" = "$DCGM_EXPORTER_DIGEST" ]'
+pass "dcgm.yaml runs the pinned DCGM image" 'grep -qx "          image: $DCGM_IMAGE@$DCGM_DIGEST" gpu-dra/stack/dcgm.yaml'
+pass "dcgm.yaml runs the pinned exporter image" 'grep -qx "          image: $DCGM_EXPORTER_IMAGE@$DCGM_EXPORTER_DIGEST" gpu-dra/stack/dcgm.yaml'
+pass "dcgm.yaml has no critical priority class (F8)" '! grep -q "priorityClassName: system-" gpu-dra/stack/dcgm.yaml'
 echo "tools in $img: $(tools "$img")"
 docker run --rm --entrypoint dcgmi "$img" test --help 2>&1 | grep -E -- '--inject|-f, --field|-v, --value' | sed 's/^/dcgmi test: /'
+[ "$fails" = 0 ] || { echo "$fails drill check(s) failed"; exit 1; }
