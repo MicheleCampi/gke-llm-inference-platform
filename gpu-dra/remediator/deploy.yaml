@@ -1,0 +1,109 @@
+# gpu-fault-remediator (live A-033): a fatal Xid read from dcgm-exporter
+# becomes a NoExecute DeviceTaintRule on that GPU's DRA device.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gpu-fault-remediator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gpu-fault-remediator
+rules:
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices"]
+    verbs: ["list"]
+  # Create only: repair (deleting a rule) stays a human decision.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["devicetaintrules"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpu-fault-remediator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gpu-fault-remediator
+subjects:
+  - kind: ServiceAccount
+    name: gpu-fault-remediator
+    namespace: gpu-dra
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gpu-fault-remediator
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gpu-fault-remediator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gpu-fault-remediator
+subjects:
+  - kind: ServiceAccount
+    name: gpu-fault-remediator
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-fault-remediator
+  labels:
+    app: gpu-fault-remediator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-fault-remediator
+  template:
+    metadata:
+      labels:
+        app: gpu-fault-remediator
+    spec:
+      serviceAccountName: gpu-fault-remediator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remediator
+          # gcr.io/distroless/python3-debian12:nonroot, standard library only.
+          image: gcr.io/distroless/python3-debian12@sha256:7d1042ce588ab97019fe95c24ffca7bc5a82ccdac572511d5e09bda4435c89c5
+          args: ["/app/remediator.py"]
+          env:
+            - name: EXPORTER_NAMESPACE
+              value: gpu-dra
+            - name: EXPORTER_SELECTOR
+              value: app=dcgm-exporter
+            - name: EXPORTER_PORT
+              value: "9400"
+            - name: PERIOD
+              value: "5"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: gpu-fault-remediator
