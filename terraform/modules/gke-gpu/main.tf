@@ -77,8 +77,8 @@ resource "google_project_iam_member" "nodes" {
   member  = "serviceAccount:${google_service_account.nodes.email}"
 }
 
-# Dedicated GPU node pool, scale-to-zero. The autoscaler adds a node when a
-# Pod requests nvidia.com/gpu; GKE's ExtendedResourceToleration admission
+# Dedicated GPU node pool, scale-to-zero (DRA mode: fixed, see node_count).
+# The autoscaler adds a node when a Pod requests nvidia.com/gpu; GKE's ExtendedResourceToleration admission
 # controller adds the matching toleration, so no nodeSelector is needed.
 resource "google_container_node_pool" "gpu" {
   name           = "gpu-pool"
@@ -93,10 +93,27 @@ resource "google_container_node_pool" "gpu" {
   # Limits are for the whole pool, not per zone: at most max_gpu_nodes GPUs
   # in total. ANY lets the autoscaler take the first zone with capacity, so a
   # stockout in one zone does not block scale-up (seen 2026-10-24 in -a).
-  autoscaling {
-    total_min_node_count = var.min_gpu_nodes
-    total_max_node_count = var.max_gpu_nodes
-    location_policy      = "ANY"
+  dynamic "autoscaling" {
+    for_each = var.gpu_dra ? [] : [1]
+    content {
+      total_min_node_count = var.min_gpu_nodes
+      total_max_node_count = var.max_gpu_nodes
+      location_policy      = "ANY"
+    }
+  }
+
+  # DRA mode: a fixed pool, node_count nodes per zone, no autoscaler. The
+  # autoscaler adds a GPU node only for a pending Pod that requests
+  # nvidia.com/gpu, and never just to reach its minimum: DRA Pods request
+  # none, so the first A-033 session (2026-12-13) waited 30 min on a pool
+  # of 0 nodes. One zone, min = max, checked below and in ci/session-plan-check.py.
+  node_count = var.gpu_dra ? var.min_gpu_nodes : null
+
+  lifecycle {
+    precondition {
+      condition     = !var.gpu_dra || (length(var.gpu_node_locations) == 1 && var.min_gpu_nodes == var.max_gpu_nodes && var.min_gpu_nodes >= 1)
+      error_message = "gpu_dra needs one zone in gpu_node_locations and min_gpu_nodes = max_gpu_nodes >= 1 (a fixed pool)."
+    }
   }
 
   management {

@@ -110,6 +110,13 @@ autoscaler with DRA; MIG, time-slicing, MPS.
 - F6, platform: the session installs the operator from its signed OCI chart
   by digest and skips the Argo CD platform (proven in A-032): the question
   is the GPU chain, and every minute costs two GPU nodes.
+- F7, pool size (session 1, 2026-12-13, `docs/evidence/live-a033-2026-12-13.md`):
+  the DRA pool was min = max autoscaling, which GKE creates with 0 nodes. The
+  autoscaler never scales up to its minimum, only for a pending Pod that
+  requests `nvidia.com/gpu`, and DRA Pods request none, so no GPU node came.
+  Fixed: DRA mode sets `node_count` with no autoscaling, the PR plan checks
+  every session file (`ci/session-plan-check.py`), and the stack stops if
+  no GPU node has registered after 10 min.
 - F4, the 110 s drain: a pod evicted by a device taint drains through the
   preStop meant for rollouts and spot reclaims (kind finding). With an
   injected Xid the GPU still works, so the old pod keeps answering during
@@ -142,8 +149,10 @@ an SLO of the service.
 - Reminders (the thread sets them at T0): **T0+1h15** check, **T0+1h30**
   start teardown whatever the state, **T0+1h45** forced: teardown running.
   Hard limit 2 h.
-- GPU nodes not Ready within **30 min** of the apply (stockout in the zone):
-  teardown (no zone hopping inside the session).
+- No GPU node registered **10 min** after the stack starts, or GPU nodes not
+  Ready within **30 min**: teardown (no zone hopping inside the session).
+  With a fixed pool the apply itself creates the nodes, so a stockout shows
+  up as an apply error on the node pool.
 - H0 or H1 refuted after its diagnosis time: teardown.
 - Never cancel a running `terraform apply`.
 
@@ -184,12 +193,13 @@ short there, change the zone in a PR before the apply, never during.
 
 As A-032 section 1, with the session input; expect the plan to add the
 cluster, the system pool and a `gpu-pool` of 2 nodes (`g2-standard-4`, 1
-L4, `INSTALLATION_DISABLED`, the two labels, no taint, no flex-start):
+L4, `INSTALLATION_DISABLED`, the two labels, no taint, no flex-start, **`node_count = 2`
+and no `autoscaling` block**, F7):
 
     gh api -X POST repos/MicheleCampi/gke-llm-inference-platform/actions/workflows/apply.yml/dispatches -f ref=main -f "inputs[session]=a033" && sleep 8 && gh api "repos/MicheleCampi/gke-llm-inference-platform/actions/workflows/apply.yml/runs?per_page=1" --jq '.workflow_runs[0] | "\(.id) \(.status) \(.created_at)"'
 
 One GPU: the same line with `inputs[session]=a033-1gpu`; the `gpu-pool`
-then has 1 node.
+then has `node_count = 1`.
 
 Approve plan, read it, approve apply (T0: tell the thread, it sets the
 reminders T0+1h15, +1h30, +1h45), wait: the A-032 lines, unchanged.

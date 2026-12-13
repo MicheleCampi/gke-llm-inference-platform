@@ -28,6 +28,11 @@ wait_for() { # seconds description command...
   echo "$(date -u +%T) done: $what ($((SECONDS - t0)) s)"
 }
 gpu_nodes() { k get nodes -l nvidia.com/gpu.present=true --no-headers 2>/dev/null | awk '$2=="Ready"' | wc -l; }
+# A node appears in the API about 2 min after its VM starts; none after 10 min
+# means the pool did not create one (session 1, 2026-12-13: a pool of 0
+# nodes; or a zone stockout: gcloud compute instance-groups managed
+# list-errors), so stop early instead of waiting the 30 min clock.
+wait_for 600 "$GPU_NODES GPU nodes registered (any status)" sh -c "[ \$(kubectl get nodes -l cloud.google.com/gke-nodepool=gpu-pool --no-headers 2>/dev/null | wc -l) -ge $GPU_NODES ]"
 wait_for 1800 "$GPU_NODES GPU nodes Ready" sh -c "[ \$(kubectl get nodes -l nvidia.com/gpu.present=true --no-headers 2>/dev/null | awk '\$2==\"Ready\"' | wc -l) -ge $GPU_NODES ]"
 
 k apply -f "https://raw.githubusercontent.com/GoogleCloudPlatform/container-engine-accelerators/$COS_INSTALLER_COMMIT/$COS_INSTALLER_PATH"
