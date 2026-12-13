@@ -117,6 +117,12 @@ autoscaler with DRA; MIG, time-slicing, MPS.
   Fixed: DRA mode sets `node_count` with no autoscaling, the PR plan checks
   every session file (`ci/session-plan-check.py`), and the stack stops if
   no GPU node has registered after 10 min.
+- F8, F9, F10 (session 2, same evidence): DCGM's `system-node-critical`
+  class needs a ResourceQuota on GKE (dropped); a stale ghcr.io login on
+  optim-dev made helm 403 on a public chart (the stack now pulls with empty
+  registry configs); dcgm-exporter 4.9.0 needs DCGM 4.7.0 and the driver
+  libraries, else it serves nothing (pinned, mounted, readiness probe, H0
+  reads the Xid metric, drill checks the version).
 - F4, the 110 s drain: a pod evicted by a device taint drains through the
   preStop meant for rollouts and spot reclaims (kind finding). With an
   injected Xid the GPU still works, so the old pod keeps answering during

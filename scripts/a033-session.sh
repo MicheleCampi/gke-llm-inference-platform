@@ -93,12 +93,9 @@ for s in json.load(sys.stdin)["items"]:
 node_of() { k get pod -n "$NS" "$1" -o jsonpath='{.spec.nodeName}'; }
 dcgm_pod_on() { k -n gpu-dra get pods -l app=dcgm-exporter --field-selector "spec.nodeName=$1" -o jsonpath='{.items[0].metadata.name}'; }
 inject() { k -n gpu-dra exec "$(dcgm_pod_on "$1")" -c hostengine -- dcgmi test --host 127.0.0.1 --inject --gpuid 0 -f 230 -v "$2"; }
-xid_seen() { # node uuid -> the exporter's last Xid for that GPU
-  local ip; ip=$(k -n gpu-dra get pod "$(dcgm_pod_on "$1")" -o jsonpath='{.status.podIP}')
-  k exec -n "$NS" client -- python3 -c '
-import re, sys, urllib.request
-for l in urllib.request.urlopen("http://%s:9400/metrics" % sys.argv[1], timeout=5).read().decode().splitlines():
-    if re.match(r"DCGM_FI_DEV_XID_ERRORS?\{", l) and ("UUID=\"%s\"" % sys.argv[2]) in l: print(int(float(l.split()[-1])))' "$ip" "$2" 2>/dev/null | head -1; }
+xid_seen() { # node uuid -> the exporter's last Xid for that GPU (through the API server, as H0 reads it)
+  k get --raw "/api/v1/namespaces/gpu-dra/pods/$(dcgm_pod_on "$1"):9400/proxy/metrics" 2>/dev/null |
+    awk -v u="UUID=\"$2\"" '/^DCGM_FI_DEV_XID_ERRORS?\{/ && index($0, u) {print int($NF); exit}'; }
 unplaceable() { # seconds since $1 until Ready=False with the scheduler's reason, or -1
   local t0=$SECONDS
   while [ $((SECONDS - t0)) -lt 120 ]; do

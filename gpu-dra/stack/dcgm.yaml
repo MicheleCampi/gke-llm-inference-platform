@@ -4,6 +4,9 @@
 # localhost:5555. No device plugin and no DRA claim: the pod reaches every
 # GPU of its node as a privileged system agent, with the driver mounted from
 # the host like the GKE driver installer leaves it (/home/kubernetes/bin/nvidia).
+# No priorityClassName: GKE admits system-node-critical outside kube-system
+# only under a ResourceQuota for that scope (A-033 session 2, F8), and the
+# NVIDIA DRA driver's values drop it for the same reason.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -34,7 +37,6 @@ spec:
         - key: nvidia.com/gpu
           operator: Exists
           effect: NoSchedule
-      priorityClassName: system-node-critical
       volumes:
         - name: nvidia
           hostPath:
@@ -44,7 +46,7 @@ spec:
             path: /dev
       containers:
         - name: hostengine
-          image: nvcr.io/nvidia/cloud-native/dcgm:4.6.1-1-ubuntu24.04@sha256:48464e50aa76671f5b204264cb4999739591112bf74330a727523f5655c6d7f2
+          image: nvcr.io/nvidia/cloud-native/dcgm:4.7.0-ubuntu24.04@sha256:42bdc58249e05e963ac16d4c1437de4e00a9b258ae55bfc478a2e0de216f42cd
           command: ["nv-hostengine", "-n", "-b", "127.0.0.1", "--port", "5555"]
           env:
             - name: LD_LIBRARY_PATH
@@ -60,8 +62,21 @@ spec:
         - name: exporter
           image: nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0@sha256:2490e1dfb5baaee6765ef2841813af7d978bb459a566c22c326a8fc27c64eea9
           args: ["--remote-hostengine-info", "127.0.0.1:5555", "--collect-interval", "1000"]
+          # NVML from the host's driver (session 2: "libnvidia-ml.so.1 is
+          # unavailable"; no NVIDIA runtime class on these nodes, F10).
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /usr/local/nvidia/lib64
           ports:
             - {name: metrics, containerPort: 9400}
+          # Ready only once the collectors run: session 2's exporter exited
+          # at start and the rollout still finished (F10).
+          readinessProbe:
+            httpGet: {path: /health, port: 9400}
+            periodSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - {name: nvidia, mountPath: /usr/local/nvidia, readOnly: true}
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
