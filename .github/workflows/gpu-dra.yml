@@ -9,6 +9,8 @@ on:
     paths:
       - gpu-dra/**
       - ci/remediator-kind-check.sh
+      - ci/gpu-dra.env
+      - ci/gpu-dra-drill.sh
       - .github/workflows/gpu-dra.yml
   workflow_dispatch:
 
@@ -76,3 +78,23 @@ jobs:
           kubectl get devicetaintrules,resourceslices -o yaml || true
           kubectl -n gpu-dra logs deploy/gpu-fault-remediator --tail=100 || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
+
+  drill:
+    name: GPU stack drill (sources, chart render, image digests, DCGM tools; no GPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HELM_VERSION: v4.3.2
+      HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Helm (SHA-256 pinned)
+        run: |
+          curl -fsSLo helm.tgz "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm.tgz" | sha256sum -c -
+          tar xzf helm.tgz linux-amd64/helm
+          sudo install linux-amd64/helm /usr/local/bin/
+      - name: Drill
+        run: bash ci/gpu-dra-drill.sh

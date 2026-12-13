@@ -1,0 +1,19 @@
+# NVIDIA DRA driver for GPUs on GKE COS nodes with the GKE driver
+# installation disabled (live A-033). Chart deployments/helm/nvidia-dra-driver-gpu
+# of kubernetes-sigs/dra-driver-nvidia-gpu at v25.12.0 (commit in
+# ci/gpu-dra.env); settings from GKE "Prepare GKE infrastructure for DRA
+# workloads", plus the alpha NVML health check.
+nvidiaDriverRoot: /home/kubernetes/bin/nvidia/
+gpuResourcesEnabledOverride: true
+resources:
+  computeDomains:
+    enabled: false
+kubeletPlugin:
+  priorityClassName: ""
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+featureGates:
+  # Taints a device NoSchedule on a fatal Xid or a lost GPU (never NoExecute).
+  NVMLDeviceHealthCheck: true
