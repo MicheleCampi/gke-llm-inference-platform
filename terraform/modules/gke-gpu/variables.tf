@@ -136,3 +136,11 @@ variable "gpu_max_run_duration" {
   type        = string
   default     = "14400s"
 }
+
+# Live A-033 (docs/runbooks/live-a033-dra-gpu-fault.md): GPUs through DRA.
+# Off by default: the pool stays the device-plugin, flex-start, R580 pool.
+variable "gpu_dra" {
+  description = "GPU pool for DRA: GKE driver installation disabled, no default device plugin, no flex-start."
+  type        = bool
+  default     = false
+}

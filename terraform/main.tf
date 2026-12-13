@@ -67,6 +67,8 @@ module "gke_gpu" {
   min_gpu_nodes      = var.min_gpu_nodes
   max_gpu_nodes      = var.max_gpu_nodes
   gpu_node_locations = var.gpu_node_locations
+  gpu_dra            = var.gpu_dra
+  release_channel    = var.release_channel
 
   # Control-plane access: CIDRs passed at apply time (README, Run it).
   authorized_networks = var.authorized_networks

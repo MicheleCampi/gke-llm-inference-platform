@@ -1,0 +1,72 @@
+# DCGM on the DRA GPU nodes (live A-033): one pod per GPU node with the host
+# engine (nv-hostengine, from the DCGM image: it also carries dcgmi for the
+# injection, `dcgmi test --inject`) and dcgm-exporter reading it over
+# localhost:5555. No device plugin and no DRA claim: the pod reaches every
+# GPU of its node as a privileged system agent, with the driver mounted from
+# the host like the GKE driver installer leaves it (/home/kubernetes/bin/nvidia).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-dra
+  labels:
+    # Privileged on purpose: a node agent that reads every GPU.
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dcgm
+  namespace: gpu-dra
+  labels:
+    app: dcgm-exporter
+spec:
+  selector:
+    matchLabels:
+      app: dcgm-exporter
+  template:
+    metadata:
+      labels:
+        app: dcgm-exporter
+    spec:
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      priorityClassName: system-node-critical
+      volumes:
+        - name: nvidia
+          hostPath:
+            path: /home/kubernetes/bin/nvidia
+        - name: dev
+          hostPath:
+            path: /dev
+      containers:
+        - name: hostengine
+          image: nvcr.io/nvidia/cloud-native/dcgm:4.6.1-1-ubuntu24.04@sha256:48464e50aa76671f5b204264cb4999739591112bf74330a727523f5655c6d7f2
+          command: ["nv-hostengine", "-n", "-b", "127.0.0.1", "--port", "5555"]
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /usr/local/nvidia/lib64
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - {name: nvidia, mountPath: /usr/local/nvidia, readOnly: true}
+            - {name: dev, mountPath: /dev}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+        - name: exporter
+          image: nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0@sha256:2490e1dfb5baaee6765ef2841813af7d978bb459a566c22c326a8fc27c64eea9
+          args: ["--remote-hostengine-info", "127.0.0.1:5555", "--collect-interval", "1000"]
+          ports:
+            - {name: metrics, containerPort: 9400}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}

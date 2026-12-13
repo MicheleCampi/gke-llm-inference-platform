@@ -60,3 +60,15 @@ variable "authorized_networks" {
   default   = []
   sensitive = true
 }
+
+variable "gpu_dra" {
+  description = "GPU pool for DRA (live A-033, terraform/sessions/a033.tfvars). Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "release_channel" {
+  description = "GKE release channel. RAPID only for sessions that need Kubernetes 1.37 (A-033)."
+  type        = string
+  default     = "REGULAR"
+}

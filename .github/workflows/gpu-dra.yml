@@ -1,0 +1,100 @@
+name: gpu-dra
+
+# Zero-cost proof of the gpu-fault-remediator before live A-033
+# (docs/runbooks/live-a033-dra-gpu-fault.md, section 0): unit tests, then
+# K1-K4 on kind with Kubernetes 1.37, the DRA example driver (two simulated
+# GPUs) and a fake dcgm-exporter (ci/remediator-kind-check.sh).
+on:
+  pull_request:
+    paths:
+      - gpu-dra/**
+      - ci/remediator-kind-check.sh
+      - ci/gpu-dra.env
+      - ci/gpu-dra-drill.sh
+      - .github/workflows/gpu-dra.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-dra-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  remediator:
+    name: gpu-fault-remediator, Xid to device taint on kind (cost 0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      KIND_NODE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+      HELM_VERSION: v4.3.2
+      HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      # kubernetes-sigs/dra-example-driver v0.5.0, as vllm-coldstart-operator's dra job.
+      DRA_DRIVER_COMMIT: 93ff610f3c3bfd603c592d1c281a236c1463edb9
+      DRA_DRIVER_REPOSITORY: registry.k8s.io/dra-example-driver/dra-example-driver
+      DRA_DRIVER_TAG: v0.5.0@sha256:c1488eb51e086bd6b885a667c7d059382844e54e5917a71bcf734c04edfbb62f
+      PY_IMAGE: gcr.io/distroless/python3-debian12@sha256:7d1042ce588ab97019fe95c24ffca7bc5a82ccdac572511d5e09bda4435c89c5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: python3 -m unittest discover -s gpu-dra/remediator -v
+      - name: The image the manifests run is the one tested here
+        run: |
+          grep -qF "image: $PY_IMAGE" gpu-dra/remediator/deploy.yaml
+      - name: kind and Helm (SHA-256 pinned)
+        run: |
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  kind" | sha256sum -c -
+          curl -fsSLo helm.tgz "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm.tgz" | sha256sum -c -
+          tar xzf helm.tgz linux-amd64/helm
+          sudo install kind linux-amd64/helm /usr/local/bin/
+      - name: kind 1.37 with the DRA example driver (two simulated GPUs)
+        run: |
+          kind create cluster --name dra --image "$KIND_NODE" --wait 120s
+          git init -q dra-example-driver
+          git -C dra-example-driver fetch -q --depth 1 https://github.com/kubernetes-sigs/dra-example-driver "$DRA_DRIVER_COMMIT"
+          git -C dra-example-driver checkout -q FETCH_HEAD
+          helm install dra-example-driver dra-example-driver/deployments/helm/dra-example-driver \
+            --namespace dra-example-driver --create-namespace \
+            --set image.repository="$DRA_DRIVER_REPOSITORY" --set image.tag="$DRA_DRIVER_TAG" \
+            --set kubeletPlugin.numDevices=2 --wait --timeout 5m
+          for _ in $(seq 1 30); do
+            n=$(kubectl get resourceslices -o jsonpath='{range .items[?(@.spec.driver=="gpu.example.com")]}{.spec.devices[*].name}{" "}{end}' | wc -w)
+            echo "resourceslice devices: $n"; [ "$n" -ge 2 ] && break; sleep 5
+          done
+      - name: K1-K4
+        run: bash ci/remediator-kind-check.sh
+      - name: State on failure
+        if: failure()
+        timeout-minutes: 3
+        run: |
+          kubectl get pods,resourceclaims -A -o wide || true
+          kubectl get devicetaintrules,resourceslices -o yaml || true
+          kubectl -n gpu-dra logs deploy/gpu-fault-remediator --tail=100 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
+
+  drill:
+    name: GPU stack drill (sources, chart render, image digests, DCGM tools; no GPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HELM_VERSION: v4.3.2
+      HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Helm (SHA-256 pinned)
+        run: |
+          curl -fsSLo helm.tgz "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm.tgz" | sha256sum -c -
+          tar xzf helm.tgz linux-amd64/helm
+          sudo install linux-amd64/helm /usr/local/bin/
+      - name: Drill
+        run: bash ci/gpu-dra-drill.sh
