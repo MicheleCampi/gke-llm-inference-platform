@@ -26,3 +26,4 @@ tfplan
 
 # Credentials written by google-github-actions/auth (its README asks for this)
 gha-creds-*.json
+__pycache__/
