@@ -78,6 +78,15 @@ autoscaler with DRA; MIG, time-slicing, MPS.
   `GoogleCloudPlatform/container-engine-accelerators@1dac9a19`
   (`nvidia-driver-installer/cos/daemonset-preloaded-latest.yaml`, `--version=latest`)
   targets GPU nodes without `cloud.google.com/gke-gpu-driver-version`.
+- F5, taint and toleration: the GPU pool is tainted `nvidia.com/gpu`, and
+  GKE adds the toleration only to Pods that request `nvidia.com/gpu`. A Pod
+  that gets its GPU from a DRA claim requests nothing, so it would never be
+  scheduled, and VllmService has no `tolerations` field. Fixed for the
+  session: the pool has no taint in DRA mode (`gpu_dra`). Follow-up for the
+  operator: a `tolerations` field (or the class's toleration) with DRA.
+- F6, platform: the session installs the operator from its signed OCI chart
+  by digest and skips the Argo CD platform (proven in A-032): the question
+  is the GPU chain, and every minute costs two GPU nodes.
 - F4, the 110 s drain: a pod evicted by a device taint drains through the
   preStop meant for rollouts and spot reclaims (kind finding). With an
   injected Xid the GPU still works, so the old pod keeps answering during
@@ -136,8 +145,57 @@ an SLO of the service.
    nothing running, authorized network), then this runbook's sections 1-8
    with the commands filled in.
 
-## 1-8. Commands
+## 1. Preflight (cost 0, the day of the session)
 
-Written in section 0's PR, following A-032's sections (apply from CI,
-platform from Git, GPU stack, H0-H7 in one background job with a log, the
-two injections and the repair, collect, targeted destroy, after).
+As A-032 section 0 (prices of the day with `scripts/read-prices.sh`, L4
+quota in us-central1, nothing running, `curl -4` address in the
+`AUTHORIZED_NETWORKS` secret), plus the RAPID default version and the zone:
+
+    gcloud container get-server-config --region us-central1 --format="yaml(channels)" | grep -A3 "channel: RAPID"
+
+The RAPID default must be 1.37.x. The pool is fixed in `us-central1-c`
+(`terraform/sessions/a033.tfvars`); if the day's capacity is known to be
+short there, change the zone in a PR before the apply, never during.
+
+## 2. Apply (T0)
+
+As A-032 section 1, with the session input; expect the plan to add the
+cluster, the system pool and a `gpu-pool` of 2 nodes (`g2-standard-4`, 1
+L4, `INSTALLATION_DISABLED`, the two labels, no taint, no flex-start):
+
+    gh api -X POST repos/MicheleCampi/gke-llm-inference-platform/actions/workflows/apply.yml/dispatches -f ref=main -f "inputs[session]=a033" && sleep 8 && gh api "repos/MicheleCampi/gke-llm-inference-platform/actions/workflows/apply.yml/runs?per_page=1" --jq '.workflow_runs[0] | "\(.id) \(.status) \(.created_at)"'
+
+Approve plan, read it, approve apply (T0: tell the thread, it sets the
+reminders T0+1h15, +1h30, +1h45), wait: the A-032 lines, unchanged.
+
+## 3. GPU stack and H0
+
+    gcloud container clusters get-credentials capstone-inference --region us-central1 --project rosy-precinct-477218-u8 && mkdir -p ~/a033
+
+    rm -f ~/a033/stack.log; nohup env OPERATOR_CHART_VERSION=0.27.0 OPERATOR_CHART_DIGEST=<from ci/gpu-dra.env> bash scripts/a033-stack.sh > ~/a033/stack.log 2>&1 & until grep -qE '^H0 |TIMEOUT|Error' ~/a033/stack.log 2>/dev/null; do tail -1 ~/a033/stack.log; sleep 20; done; tail -4 ~/a033/stack.log
+
+H0 refuted: diagnosis 15 min at most, then teardown (section 7).
+
+## 4-6. H1-H7
+
+One background job (about 25 min: model start, injection, recovery, second
+injection, repair); one line every 20 s here; if SSH drops, reconnect and
+`tail -5 ~/a033/session.log`:
+
+    rm -f ~/a033/session.log; nohup bash scripts/a033-session.sh > ~/a033/session.log 2>&1 & until grep -q '^H7 \|H1 refuted' ~/a033/session.log 2>/dev/null; do tail -1 ~/a033/session.log; sleep 20; done; grep -E '^\{|^H[1-7] ' ~/a033/session.log
+
+Collect before the teardown:
+
+    cp a033-probe.jsonl a033-remediator.jsonl ~/a033/ 2>/dev/null; kubectl get events -A --sort-by=.lastTimestamp > ~/a033/events.txt; kubectl get devicetaintrules,resourceslices,resourceclaims -A -o yaml > ~/a033/dra.yaml; kubectl -n a033 get vllmservice qwen -o yaml > ~/a033/vllmservice.yaml; kubectl -n nvidia-dra-driver-gpu logs -l app.kubernetes.io/name=nvidia-dra-driver-gpu --all-containers --tail=500 > ~/a033/dra-driver.log 2>&1; tar czf ~/a033.tgz -C ~ a033 && ls -l ~/a033.tgz
+
+## 7. Teardown (H8)
+
+A-032 section 7, unchanged (targeted destroy from optim-dev; the count of
+resources to delete is read from the plan and must equal what the apply
+created), then the three empty lists: **TEARDOWN CLEAN**.
+
+## 8. After
+
+Real cost from the billing export the next day into BUDGET B-012; evidence
+`docs/evidence/live-a033-<date>.md` with H0-H8 and the raw lines; DECISIONS
+in platform-notes.

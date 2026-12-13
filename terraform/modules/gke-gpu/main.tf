@@ -143,11 +143,17 @@ resource "google_container_node_pool" "gpu" {
       mode = "GKE_METADATA"
     }
 
-    # Taint: only Pods that tolerate nvidia.com/gpu are scheduled here.
-    taint {
-      key    = "nvidia.com/gpu"
-      value  = "present"
-      effect = "NO_SCHEDULE"
+    # Taint: only Pods that tolerate nvidia.com/gpu are scheduled here. GKE
+    # adds the toleration to Pods that request nvidia.com/gpu; a Pod that
+    # gets its GPU from a DRA claim requests nothing, gets no toleration and
+    # VllmService has no field to add one (live A-033, F5). DRA mode: no taint.
+    dynamic "taint" {
+      for_each = var.gpu_dra ? [] : [1]
+      content {
+        key    = "nvidia.com/gpu"
+        value  = "present"
+        effect = "NO_SCHEDULE"
+      }
     }
 
     # DRA mode: no GKE device plugin (no nvidia.com/gpu in allocatable), and
