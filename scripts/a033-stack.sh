@@ -4,7 +4,7 @@
 # Google's COS driver installer (pinned commit), NVIDIA's DRA driver (chart
 # from the pinned commit, values in gpu-dra/stack), DCGM (host engine +
 # exporter), the gpu-fault-remediator, and vllm-coldstart-operator from its
-# signed OCI chart (OPERATOR_CHART_VERSION@OPERATOR_CHART_DIGEST, ci/gpu-dra.env).
+# signed OCI chart (OPERATOR_CHART_VERSION and OPERATOR_CHART_DIGEST in ci/gpu-dra.env).
 # Prints one line per wait iteration and the H0 verdict as JSON.
 #   H0  both GPU nodes Ready; driver >= 580.65.06; 2 devices gpu.nvidia.com
 #       in ResourceSlices, one per node, each with a uuid; no nvidia.com/gpu

@@ -1,9 +1,8 @@
-# Live A-033: GPUs through DRA, an injected GPU fault and the measured recovery (DRAFT)
+# Live A-033: GPUs through DRA, an injected GPU fault and the measured recovery
 
-**Status: draft for review. Nothing here runs until Michele approves the
-cap of BUDGET row B-012 (platform-notes `registro/BUDGET.md`, GCP
-section), and until the zero-cost preparation of section 0 is merged and
-green.**
+**Status: budget B-012 approved by Michele on 2026-12-13 (cap 3.00 EUR,
+max 2 h); zero-cost preparation of section 0 done in this repository
+(gke #73). The session runs on the day Michele picks.**
 
 One short paid session, two L4 GPUs on GKE, one question: **when a GPU
 fails, does the platform notice it from the GPU's own telemetry, move the
@@ -172,7 +171,7 @@ reminders T0+1h15, +1h30, +1h45), wait: the A-032 lines, unchanged.
 
     gcloud container clusters get-credentials capstone-inference --region us-central1 --project rosy-precinct-477218-u8 && mkdir -p ~/a033
 
-    rm -f ~/a033/stack.log; nohup env OPERATOR_CHART_VERSION=0.27.0 OPERATOR_CHART_DIGEST=<from ci/gpu-dra.env> bash scripts/a033-stack.sh > ~/a033/stack.log 2>&1 & until grep -qE '^H0 |TIMEOUT|Error' ~/a033/stack.log 2>/dev/null; do tail -1 ~/a033/stack.log; sleep 20; done; tail -4 ~/a033/stack.log
+    rm -f ~/a033/stack.log; nohup bash scripts/a033-stack.sh > ~/a033/stack.log 2>&1 & until grep -qE '^H0 |TIMEOUT|Error' ~/a033/stack.log 2>/dev/null; do tail -1 ~/a033/stack.log; sleep 20; done; tail -4 ~/a033/stack.log
 
 H0 refuted: diagnosis 15 min at most, then teardown (section 7).
 
