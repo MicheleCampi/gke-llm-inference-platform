@@ -8,7 +8,8 @@
 # Prints one line per wait iteration and the H0 verdict as JSON.
 #   H0  all GPU_NODES GPU nodes Ready; driver >= 580.65.06; GPU_NODES devices
 #       gpu.nvidia.com in ResourceSlices, one per node, each with a uuid; no
-#       nvidia.com/gpu in any node's allocatable
+#       nvidia.com/gpu in any node's allocatable; dcgm-exporter serves metrics
+#       for every device UUID (session 2, F10; amendment 1 of session 3)
 # GPU_NODES: 2 (terraform/sessions/a033.tfvars, default) or 1
 # (a033-1gpu.tfvars, the one-GPU variant).
 set -euo pipefail
@@ -49,12 +50,16 @@ wait_for 600 "$GPU_NODES devices gpu.nvidia.com in ResourceSlices" sh -c "[ \$(k
 
 k apply -f gpu-dra/stack/dcgm.yaml
 k -n gpu-dra rollout status ds/dcgm --timeout=600s
-# The exporter's metric for every GPU, read through the API server: session 2
-# had a finished rollout and an exporter that never served one (F10).
-xid_lines() { for p in $(k -n gpu-dra get pods -l app=dcgm-exporter -o jsonpath='{.items[*].metadata.name}'); do k get --raw "/api/v1/namespaces/gpu-dra/pods/$p:9400/proxy/metrics" 2>/dev/null | grep -E '^DCGM_FI_DEV_XID_ERRORS?\{'; done; }
-xid_ok() { [ "$(xid_lines | wc -l)" -ge "$GPU_NODES" ]; }
-wait_for 300 "exporter serves DCGM_FI_DEV_XID_ERROR for $GPU_NODES GPU(s)" xid_ok
-{ xid_lines || true; } > "$W/xid.txt"; cat "$W/xid.txt"
+# The exporter serves metrics for every GPU, read through the API server:
+# session 2 had a finished rollout and an exporter that never served one
+# (F10). Amendment 1 (session 3): the check reads a sampled field (GPU
+# temperature), not DCGM_FI_DEV_XID_ERROR: the exporter leaves out a field
+# DCGM holds no value for, and an Xid has a value only after one happened,
+# so that line cannot exist before H2's injection.
+metric_lines() { for p in $(k -n gpu-dra get pods -l app=dcgm-exporter -o jsonpath='{.items[*].metadata.name}'); do k get --raw "/api/v1/namespaces/gpu-dra/pods/$p:9400/proxy/metrics" 2>/dev/null | grep -E '^DCGM_FI_DEV_GPU_TEMP'; done; }
+metrics_ok() { [ "$(metric_lines | wc -l)" -ge "$GPU_NODES" ]; }
+wait_for 300 "exporter serves GPU metrics for $GPU_NODES GPU(s)" metrics_ok
+{ metric_lines || true; } > "$W/metrics.txt"; cat "$W/metrics.txt"
 k apply -k gpu-dra/remediator
 k -n gpu-dra rollout status deploy/gpu-fault-remediator --timeout=300s
 
@@ -67,7 +72,7 @@ hostengine=$(k -n gpu-dra get pods -l app=dcgm-exporter -o name | head -1)
 driver=$(k -n gpu-dra exec "${hostengine#pod/}" -c hostengine -- /usr/local/nvidia/bin/nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | tr -d ' ')
 k get resourceslices -o json > "$W/slices.json"
 k get nodes -o json > "$W/nodes.json"
-python3 - "$W/slices.json" "$W/nodes.json" "$driver" "$(gpu_nodes)" "$GPU_NODES" "$W/xid.txt" <<'PY'
+python3 - "$W/slices.json" "$W/nodes.json" "$driver" "$(gpu_nodes)" "$GPU_NODES" "$W/metrics.txt" <<'PY'
 import json, sys
 slices = [s for s in json.load(open(sys.argv[1]))["items"] if s["spec"]["driver"] == "gpu.nvidia.com"]
 devs = [(s["spec"].get("nodeName"), d["name"], (d.get("attributes") or {}).get("uuid", {}).get("string"))
@@ -75,10 +80,10 @@ devs = [(s["spec"].get("nodeName"), d["name"], (d.get("attributes") or {}).get("
 alloc = [n["metadata"]["name"] for n in json.load(open(sys.argv[2]))["items"] if "nvidia.com/gpu" in n["status"].get("allocatable", {})]
 driver, ready, want = sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 ver = tuple(int(x) for x in driver.split(".")) if driver.replace(".", "").isdigit() else (0,)
-xid = open(sys.argv[6]).read()
-exported = [d[2] for d in devs if d[2] and ('UUID="%s"' % d[2]) in xid]
+metrics = open(sys.argv[6]).read()
+exported = [d[2] for d in devs if d[2] and ('UUID="%s"' % d[2]) in metrics]
 h0 = ready >= want and ver >= (580, 65, 6) and len(devs) == want and len({d[0] for d in devs}) == want and all(d[2] for d in devs) and not alloc and len(exported) == want
-print(json.dumps({"h0": h0, "gpu_nodes_ready": ready, "driver": driver, "devices": devs, "nvidia_gpu_allocatable_on": alloc, "xid_metric_for": exported}))
+print(json.dumps({"h0": h0, "gpu_nodes_ready": ready, "driver": driver, "devices": devs, "nvidia_gpu_allocatable_on": alloc, "metrics_for": exported}))
 print("H0 GPU stack without the GKE-managed driver: " + ("holds" if h0 else "refuted"))
 sys.exit(0 if h0 else 1)
 PY

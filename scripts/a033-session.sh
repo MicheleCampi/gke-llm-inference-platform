@@ -34,7 +34,13 @@ MODEL=Qwen/Qwen2.5-0.5B-Instruct
 REV=7ae557604adf67be50417f59c2c2f167def9a775
 IMAGE=$(sed -n 's/^ *image: "\{0,1\}\(vllm\/vllm-openai:[^"]*\)"\{0,1\}$/\1/p' teams/demo/qwen-7b.yaml | head -1)
 [[ $IMAGE == *@sha256:* ]] || { echo "vLLM image not pinned by digest: $IMAGE"; exit 1; }
+# The probe runs on a small Python image (the remediator's, pinned by digest),
+# not the 10 GB vLLM image: session 3 waited ~8 min for the client's pull
+# while the model came up, so H1's clock started late (amendment 2).
+CLIENT_IMAGE=$(sed -n 's/^ *image: \(gcr.io\/distroless\/python3[^ ]*\)$/\1/p' gpu-dra/remediator/deploy.yaml | head -1)
+[[ $CLIENT_IMAGE == *@sha256:* ]] || { echo "client image not pinned by digest: $CLIENT_IMAGE"; exit 1; }
 k create namespace "$NS" --dry-run=client -o yaml | k apply -f -
+t_apply=$SECONDS
 k apply -f - <<YAML
 apiVersion: inference.michelecampi.dev/v1alpha1
 kind: VllmService
@@ -51,7 +57,7 @@ spec:
   deviceClassName: gpu.nvidia.com
   extraArgs: ["--revision", "$REV", "--tokenizer-revision", "$REV", "--max-model-len", "2048"]
 YAML
-k run client -n "$NS" --image="$IMAGE" --labels="inference.michelecampi.dev/client=$SVC" --restart=Never \
+k run client -n "$NS" --image="$CLIENT_IMAGE" --labels="inference.michelecampi.dev/client=$SVC" --restart=Never \
   --command -- python3 -c '
 import json, sys, time, urllib.request
 body = json.dumps({"model": sys.argv[1], "prompt": "Kubernetes is", "max_tokens": 8}).encode()
@@ -105,7 +111,8 @@ unplaceable() { # seconds since $1 until Ready=False with the scheduler's reason
 rule_for() { k get devicetaintrules -o jsonpath='{range .items[*]}{.spec.deviceSelector.driver}/{.spec.deviceSelector.pool}/{.spec.deviceSelector.device} {.spec.taint.effect}{"\n"}{end}' | awk -v d="$1" '$1==d{print $2}'; }
 
 echo "== H1: the model serves from a DRA claim on a real GPU"
-h1_ready=$(wait_ready 1200)
+# H1's clock starts at the VllmService apply (amendment 2), not after the client.
+h1_ready=-1; if [ "$(wait_ready 1200)" -ge 0 ]; then h1_ready=$((SECONDS - t_apply)); fi
 pod1=$(pod_name); dev1=$(device_of "$pod1"); uuid1=$(uuid_of "$dev1"); node1=$(node_of "$pod1")
 smi=$(k exec -n "$NS" "$pod1" -- nvidia-smi -L 2>/dev/null || true)
 ngpu=$(echo "$smi" | grep -c '^GPU ' || true)
